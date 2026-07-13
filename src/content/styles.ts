@@ -61,6 +61,7 @@ export const OVERLAY_CSS = `
   font: inherit;
   font-size: 14px;
   cursor: pointer;
+  position: relative;
   transition: background-color 120ms ease;
 }
 .annotate-toolbar button:hover {
@@ -84,6 +85,25 @@ export const OVERLAY_CSS = `
   margin: 0 4px;
   background: rgba(255, 255, 255, 0.16);
   flex: none;
+}
+
+/* --- Shape-tool palette: only shown while drawing. --- */
+.annotate-tools {
+  display: none;
+  align-items: center;
+  gap: 2px;
+  margin: 0 2px;
+}
+.annotate-toolbar[data-mode='draw'] .annotate-tools {
+  display: flex;
+}
+.annotate-toolbar .annotate-tool {
+  font-size: 15px;
+  padding: 5px 7px;
+}
+.annotate-toolbar .annotate-tool[data-active] {
+  background: #4463f0;
+  color: #ffffff;
 }
 
 /* --- Color swatches: only shown while drawing. --- */
@@ -282,4 +302,146 @@ export const OVERLAY_CSS = `
   background: rgba(0, 0, 0, 0.2);
   color: #24242a;
 }
+
+/* ===================================================================
+   Pure-CSS tooltips. Any element with [data-tip] shows a dark chip
+   below it on hover — no JS. pointer-events: none so it never
+   swallows clicks; a short transition delay avoids flicker.
+   =================================================================== */
+[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(24, 24, 28, 0.96);
+  color: #ffffff;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  font-size: 12px;
+  line-height: 1.2;
+  font-weight: 500;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+  transition: opacity 120ms ease 350ms;
+  z-index: 2147483647;
+}
+[data-tip]:hover::after {
+  opacity: 1;
+}
+
+/* ===================================================================
+   Minimize-to-dot: the whole chrome collapses to one 36px circle in
+   the bottom-right. Its tooltip points UP so it never clips offscreen.
+   =================================================================== */
+.annotate-dot {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: rgba(24, 24, 28, 0.94);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  color: #e8e8ec;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  z-index: 2147483647;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.annotate-dot::after {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+
+/* ===================================================================
+   Toast: transient pill under the toolbar; anchored to the dot while
+   minimized (.annotate-toast-min).
+   =================================================================== */
+.annotate-toast {
+  position: fixed;
+  top: 62px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2147483647;
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: rgba(24, 24, 28, 0.96);
+  color: #f2f2f5;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  font-size: 13px;
+  line-height: 1.2;
+  pointer-events: none;
+  white-space: nowrap;
+}
+.annotate-toast-min {
+  top: auto;
+  bottom: 60px;
+  left: auto;
+  right: 16px;
+  transform: none;
+}
+
+/* ===================================================================
+   First-run hint: dismissible 3-step strip under the toolbar.
+   =================================================================== */
+.annotate-hint {
+  position: fixed;
+  top: 62px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2147483647;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 560px;
+  padding: 8px 10px 8px 14px;
+  border-radius: 10px;
+  background: rgba(24, 24, 28, 0.96);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  color: #e8e8ec;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  font-size: 12px;
+  line-height: 1.35;
+}
+.annotate-hint-text {
+  flex: 1 1 auto;
+}
+.annotate-hint-close {
+  flex: none;
+  appearance: none;
+  border: none;
+  margin: 0;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: transparent;
+  color: #cfcfd6;
+  font-family: inherit;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+.annotate-hint-close:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+
+/* ===================================================================
+   Mode cursors — applied to the mode surfaces by index.ts.
+   =================================================================== */
+.annotate-cursor-draw { cursor: crosshair; }
+.annotate-cursor-select { cursor: copy; }
+.annotate-cursor-text { cursor: text; }
 `

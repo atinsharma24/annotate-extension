@@ -106,3 +106,135 @@ describe('overlay extras (toolbar, events, color, subscriptions)', () => {
     expect(style?.textContent).toMatch(/\.annotation-layer\s*{[^}]*pointer-events:\s*none/)
   })
 })
+
+describe('overlay v1.1 chrome (tooltips, tools, minimize, toast, hint)', () => {
+  let overlay: Overlay
+  beforeEach(() => {
+    mountOverlay().destroy()
+    overlay = mountOverlay()
+  })
+  afterEach(() => { overlay.destroy() })
+
+  it('every toolbar button carries a non-empty data-tip', () => {
+    const btns = overlay.toolbarEl.querySelectorAll<HTMLButtonElement>('button')
+    expect(btns.length).toBeGreaterThan(0)
+    for (const btn of btns) {
+      const tip = btn.getAttribute('data-tip')
+      expect(tip, `button "${btn.textContent}" is missing data-tip`).toBeTruthy()
+      expect((tip ?? '').length).toBeGreaterThan(0)
+    }
+  })
+
+  it('capture button is 📸 with tip "Snapshot this page"', () => {
+    const cap = overlay.toolbarEl.querySelector<HTMLButtonElement>('button[data-action="annotate:capture"]')
+    expect(cap).toBeTruthy()
+    expect(cap!.textContent).toBe('📸')
+    expect(cap!.getAttribute('data-tip')).toBe('Snapshot this page')
+  })
+
+  it('defaults tool to rect', () => {
+    expect(overlay.tool).toBe('rect')
+    const rectBtn = overlay.toolbarEl.querySelector<HTMLButtonElement>('button[data-tool="rect"]')
+    expect(rectBtn).toBeTruthy()
+    expect(rectBtn!.hasAttribute('data-active')).toBe(true)
+  })
+
+  it('shape-tool buttons exist with data-tool attrs', () => {
+    for (const tool of ['rect', 'ellipse', 'arrow', 'highlight', 'pen']) {
+      expect(overlay.toolbarEl.querySelector(`button[data-tool="${tool}"]`)).toBeTruthy()
+    }
+  })
+
+  it('tool button click updates overlay.tool, sets active, and fires annotate:tool', () => {
+    const handler = vi.fn()
+    overlay.hostEl.addEventListener('annotate:tool', handler as EventListener)
+    const ellipse = overlay.toolbarEl.querySelector<HTMLButtonElement>('button[data-tool="ellipse"]')
+    ellipse!.click()
+    expect(overlay.tool).toBe('ellipse')
+    expect(ellipse!.hasAttribute('data-active')).toBe(true)
+    // previous default is no longer active
+    const rectBtn = overlay.toolbarEl.querySelector<HTMLButtonElement>('button[data-tool="rect"]')
+    expect(rectBtn!.hasAttribute('data-active')).toBe(false)
+    expect(handler).toHaveBeenCalledTimes(1)
+    const detail = (handler.mock.calls[0]![0] as CustomEvent).detail
+    expect(detail).toEqual({ tool: 'ellipse' })
+  })
+
+  it('minimize button dispatches annotate:minimize', () => {
+    const handler = vi.fn()
+    overlay.hostEl.addEventListener('annotate:minimize', handler)
+    const btn = overlay.toolbarEl.querySelector<HTMLButtonElement>('button[data-action="annotate:minimize"]')
+    expect(btn).toBeTruthy()
+    btn!.click()
+    expect(handler).toHaveBeenCalledTimes(1)
+  })
+
+  it('setMinimized(true) hides toolbar and shows a dot; annotation layer unaffected', () => {
+    expect(overlay.minimized).toBe(false)
+    overlay.setMinimized(true)
+    expect(overlay.minimized).toBe(true)
+    expect(overlay.toolbarEl.style.display).toBe('none')
+    const dot = overlay.shadow.querySelector<HTMLElement>('.annotate-dot')
+    expect(dot).toBeTruthy()
+    expect(dot!.style.display).not.toBe('none')
+    // annotation layer (drawings/pins) must stay visible
+    expect(overlay.annotationLayerEl.style.display).not.toBe('none')
+    overlay.setMinimized(false)
+    expect(overlay.toolbarEl.style.display).not.toBe('none')
+    expect(dot!.style.display).toBe('none')
+  })
+
+  it('setDotLabel updates the dot text', () => {
+    overlay.setDotLabel('3 pages')
+    const dot = overlay.shadow.querySelector<HTMLElement>('.annotate-dot')
+    expect(dot!.textContent).toContain('3 pages')
+  })
+
+  it('clicking the dot restores and fires annotate:restore', () => {
+    const restore = vi.fn()
+    overlay.hostEl.addEventListener('annotate:restore', restore)
+    overlay.setMinimized(true)
+    const dot = overlay.shadow.querySelector<HTMLButtonElement>('.annotate-dot')
+    dot!.click()
+    expect(overlay.minimized).toBe(false)
+    expect(overlay.toolbarEl.style.display).not.toBe('none')
+    expect(restore).toHaveBeenCalledTimes(1)
+  })
+
+  it('toast renders then auto-removes; repeated calls replace it', () => {
+    vi.useFakeTimers()
+    try {
+      overlay.toast('Saved', 2500)
+      let toast = overlay.shadow.querySelector('.annotate-toast')
+      expect(toast).toBeTruthy()
+      expect(toast!.textContent).toBe('Saved')
+      // second call replaces the first — still only one toast
+      overlay.toast('Published', 2500)
+      const toasts = overlay.shadow.querySelectorAll('.annotate-toast')
+      expect(toasts).toHaveLength(1)
+      expect(toasts[0]!.textContent).toBe('Published')
+      vi.advanceTimersByTime(2600)
+      expect(overlay.shadow.querySelector('.annotate-toast')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('showHint renders a dismissible 3-step strip; × removes it', () => {
+    overlay.showHint()
+    const hint = overlay.shadow.querySelector<HTMLElement>('.annotate-hint')
+    expect(hint).toBeTruthy()
+    expect(hint!.textContent).toContain('Pin or draw')
+    expect(hint!.textContent).toContain('Snapshot')
+    expect(hint!.textContent).toContain('Publish')
+    const close = hint!.querySelector<HTMLButtonElement>('.annotate-hint-close')
+    expect(close).toBeTruthy()
+    close!.click()
+    expect(overlay.shadow.querySelector('.annotate-hint')).toBeNull()
+  })
+
+  it('exposes mode-cursor helper classes in the stylesheet', () => {
+    const css = overlay.shadow.querySelector('style')?.textContent ?? ''
+    expect(css).toMatch(/\.annotate-cursor-draw\s*{[^}]*cursor:\s*crosshair/)
+  })
+})

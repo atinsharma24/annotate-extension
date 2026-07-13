@@ -1,23 +1,42 @@
 // Toolbar for the Annotate overlay. Mode buttons call overlay.setMode; action
 // buttons dispatch CustomEvents on the host element (content/index.ts listens
-// there); color swatches store the current color on the overlay.
-import type { Overlay } from './overlay'
+// there); color swatches store the current color on the overlay; shape-tool
+// buttons (draw mode) set overlay.tool and dispatch annotate:tool.
+import type { Overlay, DrawTool } from './overlay'
 
 export type Mode = 'select' | 'draw' | 'text'
 
 export const COLORS = ['#ff3333', '#3355ff', '#22aa55', '#ffaa00'] as const
 
-const MODES: ReadonlyArray<{ mode: Mode; label: string; title: string }> = [
-  { mode: 'draw', label: '✏️', title: 'Draw' },
-  { mode: 'select', label: '⌖', title: 'Select element' },
-  { mode: 'text', label: '📝', title: 'Text note' },
+const COLOR_TIPS: Record<string, string> = {
+  '#ff3333': 'Red',
+  '#3355ff': 'Blue',
+  '#22aa55': 'Green',
+  '#ffaa00': 'Orange',
+}
+
+const MODES: ReadonlyArray<{ mode: Mode; label: string; tip: string }> = [
+  { mode: 'draw', label: '✏️', tip: 'Draw shapes' },
+  { mode: 'select', label: '⌖', tip: 'Pin elements' },
+  { mode: 'text', label: '📝', tip: 'Add notes' },
 ]
 
-const ACTIONS: ReadonlyArray<{ event: string; label: string; title: string }> = [
-  { event: 'annotate:undo', label: '↩', title: 'Undo' },
-  { event: 'annotate:capture', label: '📸', title: 'Capture page' },
-  { event: 'annotate:publish', label: '⬆', title: 'Publish session' },
-  { event: 'annotate:discard', label: '🗑', title: 'Discard session' },
+// Shape tools — visible only in draw mode via CSS on [data-mode='draw'].
+const TOOLS: ReadonlyArray<{ tool: DrawTool; label: string; tip: string }> = [
+  { tool: 'rect', label: '▭', tip: 'Rectangle' },
+  { tool: 'ellipse', label: '◯', tip: 'Ellipse' },
+  { tool: 'arrow', label: '↗', tip: 'Arrow' },
+  { tool: 'highlight', label: '🖍', tip: 'Highlight' },
+  { tool: 'pen', label: '✏', tip: 'Pen' },
+]
+
+const ACTIONS: ReadonlyArray<{ event: string; label: string; tip: string }> = [
+  { event: 'annotate:undo', label: '↩', tip: 'Undo' },
+  { event: 'annotate:capture', label: '📸', tip: 'Snapshot this page' },
+  { event: 'annotate:publish', label: '⬆', tip: 'Publish session' },
+  { event: 'annotate:discard', label: '🗑', tip: 'Discard session' },
+  { event: 'annotate:panel', label: '☰', tip: 'Review session' },
+  { event: 'annotate:minimize', label: '–', tip: 'Minimize — session keeps running' },
 ]
 
 export function buildToolbar(overlay: Overlay): HTMLElement {
@@ -26,18 +45,38 @@ export function buildToolbar(overlay: Overlay): HTMLElement {
   bar.dataset['mode'] = overlay.mode
 
   // Mode toggles
-  for (const { mode, label, title } of MODES) {
-    const btn = makeButton(label, title)
+  for (const { mode, label, tip } of MODES) {
+    const btn = makeButton(label, tip)
     btn.dataset['mode'] = mode
     btn.addEventListener('click', () => overlay.setMode(mode))
     bar.appendChild(btn)
   }
 
+  // Shape-tool palette (visible only in draw mode via CSS on [data-mode]).
+  const tools = document.createElement('div')
+  tools.className = 'annotate-tools'
+  for (const { tool, label, tip } of TOOLS) {
+    const btn = makeButton(label, tip)
+    btn.classList.add('annotate-tool')
+    btn.dataset['tool'] = tool
+    if (tool === overlay.tool) btn.dataset['active'] = ''
+    btn.addEventListener('click', () => {
+      overlay.tool = tool
+      for (const el of tools.querySelectorAll<HTMLElement>('.annotate-tool')) {
+        if (el === btn) el.dataset['active'] = ''
+        else delete el.dataset['active']
+      }
+      overlay.hostEl.dispatchEvent(new CustomEvent('annotate:tool', { detail: { tool } }))
+    })
+    tools.appendChild(btn)
+  }
+  bar.appendChild(tools)
+
   // Color swatches (visible only in draw mode via CSS on [data-mode])
   const swatches = document.createElement('div')
   swatches.className = 'annotate-swatches'
   for (const color of COLORS) {
-    const swatch = makeButton('', `Color ${color}`)
+    const swatch = makeButton('', COLOR_TIPS[color] ?? color)
     swatch.className = 'annotate-swatch'
     swatch.dataset['color'] = color
     swatch.style.background = color
@@ -55,8 +94,8 @@ export function buildToolbar(overlay: Overlay): HTMLElement {
   bar.appendChild(separator())
 
   // Action buttons — dispatch CustomEvents on the host element
-  for (const { event, label, title } of ACTIONS) {
-    const btn = makeButton(label, title)
+  for (const { event, label, tip } of ACTIONS) {
+    const btn = makeButton(label, tip)
     btn.dataset['action'] = event
     btn.addEventListener('click', () => {
       overlay.hostEl.dispatchEvent(new CustomEvent(event))
@@ -72,12 +111,13 @@ export function buildToolbar(overlay: Overlay): HTMLElement {
   return bar
 }
 
-function makeButton(label: string, title: string): HTMLButtonElement {
+function makeButton(label: string, tip: string): HTMLButtonElement {
   const btn = document.createElement('button')
   btn.type = 'button'
   btn.textContent = label
-  btn.title = title
-  btn.setAttribute('aria-label', title)
+  // Pure-CSS tooltip (see OVERLAY_CSS [data-tip]::after); aria-label for a11y.
+  btn.dataset['tip'] = tip
+  btn.setAttribute('aria-label', tip)
   return btn
 }
 
