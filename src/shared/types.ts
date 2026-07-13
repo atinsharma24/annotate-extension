@@ -53,6 +53,8 @@ export type Msg =
   | { kind: 'PUBLISH' }
   | { kind: 'DISCARD' }
   | { kind: 'SESSION_STATUS' }
+  | { kind: 'HIDE_CHROME' }
+  | { kind: 'SHOW_CHROME' }
 
 export type MsgResponse =
   | { ok: true; data?: unknown }

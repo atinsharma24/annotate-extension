@@ -1,0 +1,100 @@
+// src/content/page-session.ts
+// Live, in-memory view of the active session focused on the CURRENT page entry.
+// Mode controllers mutate through it; mutations mark the session dirty and
+// schedule a debounced flush to chrome.storage.local (design §2 "write cadence":
+// ~500 ms debounce + flush on visibilitychange/pagehide, handled by the caller).
+import type { Session, PageEntry, Note, Drawing, PinnedElement } from '../shared/types'
+import { loadSession, saveSession, ensurePageEntry, nextId } from '../shared/session'
+
+const FLUSH_DEBOUNCE_MS = 500
+
+export class PageSession {
+  /** Live reference to the whole session (all pages). */
+  readonly session: Session
+  /** Live reference to the current page entry (a member of session.pages). */
+  page: PageEntry
+
+  private dirty = false
+  private timer: ReturnType<typeof setTimeout> | null = null
+
+  private constructor(session: Session, page: PageEntry) {
+    this.session = session
+    this.page = page
+  }
+
+  /**
+   * Load the active session (throws if none — the background only injects the
+   * content script when a session exists), ensure a page entry for `url`, and
+   * return a PageSession bound to it.
+   */
+  static async init(url: string, title: string): Promise<PageSession> {
+    const session = await loadSession()
+    if (!session) throw new Error('[annotate] no active session to attach to')
+    const page = ensurePageEntry(session, url, title)
+    return new PageSession(session, page)
+  }
+
+  // --- mutations (each marks dirty + schedules a debounced flush) -----------
+
+  addNote(n: Note): void {
+    this.page.notes.push(n)
+    this.markDirty()
+  }
+
+  addDrawing(d: Drawing): void {
+    this.page.drawings.push(d)
+    this.markDirty()
+  }
+
+  undoDrawing(): Drawing | undefined {
+    const d = this.page.drawings.pop()
+    this.markDirty()
+    return d
+  }
+
+  addPinned(e: PinnedElement): void {
+    this.page.elements.push(e)
+    this.markDirty()
+  }
+
+  removePinned(id: string): void {
+    this.page.elements = this.page.elements.filter((e) => e.id !== id)
+    this.markDirty()
+  }
+
+  /** Next session-scoped id for a kind (E/D/N), stable across rehydration. */
+  nextId(kind: 'E' | 'D' | 'N'): string {
+    return nextId(this.session, kind)
+  }
+
+  // --- persistence ----------------------------------------------------------
+
+  /** Persist the whole session now, cancelling any pending debounced flush. */
+  async flush(): Promise<void> {
+    if (this.timer !== null) {
+      clearTimeout(this.timer)
+      this.timer = null
+    }
+    this.dirty = false
+    await saveSession(this.session)
+  }
+
+  /**
+   * SPA route change: flush the current page, then bind to a (possibly new)
+   * page entry for the new URL. Prior annotations stay bound to their entry.
+   */
+  async onUrlChange(url: string, title: string): Promise<void> {
+    await this.flush()
+    this.page = ensurePageEntry(this.session, url, title)
+    await this.flush()
+  }
+
+  private markDirty(): void {
+    this.dirty = true
+    if (this.timer !== null) clearTimeout(this.timer)
+    this.timer = setTimeout(() => {
+      this.timer = null
+      void this.flush()
+    }, FLUSH_DEBOUNCE_MS)
+  }
+}
