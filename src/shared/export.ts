@@ -3,7 +3,7 @@ import type { Session, PageEntry } from './types'
 
 export function buildAnnotationsJson(s: Session): string {
   return JSON.stringify({
-    schema_version: '1.0',
+    schema_version: '1.1',
     session_id: s.id,
     created_at: s.created_at,
     pages: s.pages.map((p) => ({

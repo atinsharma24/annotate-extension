@@ -15,9 +15,11 @@ export interface PinnedElement {
   stale?: boolean
 }
 
+export type DrawTool = 'rect' | 'ellipse' | 'arrow' | 'highlight' | 'pen'
+
 export interface Drawing {
   id: string                      // "D1"
-  type: 'pen' | 'arrow'
+  type: DrawTool
   color: string
   points: [number, number][]      // document coordinates
 }

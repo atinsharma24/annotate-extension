@@ -25,7 +25,7 @@ const session: Session = {
 describe('export', () => {
   it('annotations.json rewrites screenshot to bundle path and matches schema', () => {
     const out = JSON.parse(buildAnnotationsJson(session))
-    expect(out.schema_version).toBe('1.0')
+    expect(out.schema_version).toBe('1.1')
     expect(out.session_id).toBe('abc')
     expect(out.pages[0].screenshot).toBe('screenshots/page-01.png')
     expect(out.pages[0].elements[0].id).toBe('E1')
