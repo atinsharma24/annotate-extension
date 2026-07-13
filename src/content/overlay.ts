@@ -15,14 +15,14 @@ export interface Overlay {
   onModeChange(fn: (m: Mode) => void): void
   hideChrome(): void
   showChrome(): void
-  toolbarEl: HTMLElement
-  annotationLayerEl: HTMLElement // canvas strokes + pins + notes live here
-  chromeLayerEl: HTMLElement // toolbar, tooltips — hidden during capture
+  readonly toolbarEl: HTMLElement
+  readonly annotationLayerEl: HTMLElement // canvas strokes + pins + notes live here
+  readonly chromeLayerEl: HTMLElement // toolbar, tooltips — hidden during capture
   /** The host element carrying data-annotate-root; action CustomEvents
    *  ('annotate:capture' | 'annotate:publish' | 'annotate:discard' | 'annotate:undo')
    *  are dispatched on it. */
-  hostEl: HTMLElement
-  shadow: ShadowRoot
+  readonly hostEl: HTMLElement
+  readonly shadow: ShadowRoot
   destroy(): void
 }
 

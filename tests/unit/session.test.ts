@@ -45,4 +45,12 @@ describe('session store', () => {
     expect(nextId(s, 'E')).toBe('E2')
     expect(nextId(s, 'N')).toBe('N1')
   })
+
+  it('nextId never collides after removals', () => {
+    const s = { id: 'x', created_at: '', status: 'active' as const, pages: [] }
+    const p = ensurePageEntry(s, 'https://a.com/', 'A')
+    p.elements.push({ id: 'E1' } as never, { id: 'E2' } as never)
+    p.elements.splice(0, 1) // unpin E1; E2 remains
+    expect(nextId(s, 'E')).toBe('E3')
+  })
 })

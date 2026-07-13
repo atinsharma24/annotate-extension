@@ -43,6 +43,13 @@ export function ensurePageEntry(s: Session, url: string, title: string): PageEnt
 
 export function nextId(s: Session, kind: 'E' | 'D' | 'N'): string {
   const field = { E: 'elements', D: 'drawings', N: 'notes' }[kind] as 'elements' | 'drawings' | 'notes'
-  const count = s.pages.reduce((n, p) => n + p[field].length, 0)
-  return `${kind}${count + 1}`
+  // Max existing numeric suffix (not count): ids must never collide after removals.
+  let max = 0
+  for (const p of s.pages) {
+    for (const item of p[field]) {
+      const m = /^([EDN])(\d+)$/.exec((item as { id: string }).id)
+      if (m && m[1] === kind) max = Math.max(max, Number(m[2]))
+    }
+  }
+  return `${kind}${max + 1}`
 }
