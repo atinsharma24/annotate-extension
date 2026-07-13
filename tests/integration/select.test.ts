@@ -34,4 +34,21 @@ describe('SelectController', () => {
     ctl.pinElement(el)
     expect(pinned).toHaveLength(0)
   })
+
+  it('toggle-unpin still works after rehydration via renderAll', () => {
+    const el = document.querySelector('#cta')!
+    ctl.pinElement(el) // creates E1, pinned array has 1
+    expect(pinned).toHaveLength(1)
+    // simulate reload: fresh controller over the same persisted data
+    const ctl2 = new SelectController({
+      getPinned: () => pinned,
+      addPinned: (e) => pinned.push(e),
+      removePinned: (id) => { pinned = pinned.filter((p) => p.id !== id) },
+      nextId: () => `E${pinned.length + 1}`,
+      annotationLayer: document.createElement('div'),
+    })
+    ctl2.renderAll()
+    ctl2.pinElement(el) // must TOGGLE-UNPIN, not duplicate
+    expect(pinned).toHaveLength(0)
+  })
 })

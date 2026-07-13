@@ -30,6 +30,20 @@ describe('capturePage', () => {
     expect((page.elements[0] as { stale?: boolean }).stale).toBeUndefined()
   })
 
+  it('clears a previously-set stale flag when the element re-resolves', async () => {
+    const deps = {
+      sendToTab: vi.fn(async () => {}),
+      captureTab: vi.fn(async () => 'data:image/png;base64,x'),
+      checkSelectors: vi.fn(async () => ({ E1: true })),
+      now: () => '2026-07-13T15:00:00Z',
+    }
+    const page = { page_id: 'page-01', screenshot: null, captured_at: null, viewport: null,
+      elements: [{ id: 'E1', stale: true }], drawings: [], notes: [],
+      url: 'https://a.com', title: 'A' }
+    await capturePage(1, page as never, { width: 1440, height: 900, dpr: 2 }, deps)
+    expect('stale' in (page.elements[0] as object)).toBe(false)
+  })
+
   it('always restores chrome even if capture throws', async () => {
     const deps = {
       sendToTab: vi.fn(async () => {}),

@@ -161,7 +161,19 @@ export class SelectController {
     )) {
       node.remove()
     }
-    for (const pin of this.deps.getPinned()) this.renderPin(pin)
+    // Rebuild the element → id map from scratch so a reloaded controller can
+    // toggle-unpin already-pinned elements (and dropped pins don't linger).
+    this.pins.clear()
+    for (const pin of this.deps.getPinned()) {
+      try {
+        const el = document.querySelector(pin.selector)
+        if (el) this.pins.set(el, pin.id)
+      } catch {
+        // Stored selectors may be invalid (querySelector throws) — skip mapping
+        // that pin; it still renders below, just won't toggle by element click.
+      }
+      this.renderPin(pin)
+    }
   }
 
   private renderPin(pin: PinnedElement): void {
@@ -216,8 +228,11 @@ export class SelectController {
 
   /** Bind hover (rAF-throttled pointermove) + click (capture) to the surface. */
   attach(surface?: HTMLElement): void {
+    // Guard BEFORE any surface reassignment: a new surface passed while already
+    // attached must not rebind listeners onto the wrong element.
+    if (this.attached) return
     if (surface) this.surface = surface
-    if (this.attached || !this.surface) return
+    if (!this.surface) return
     this.attached = true
     this.surface.addEventListener('pointermove', this.onPointerMove)
     this.surface.addEventListener('click', this.onClick, true)

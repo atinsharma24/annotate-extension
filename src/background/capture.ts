@@ -66,6 +66,7 @@ export async function capturePage(
   )
   for (const el of page.elements) {
     if (resolves[el.id] === false) el.stale = true
+    else delete el.stale
   }
 
   page.screenshot = screenshot
