@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SPA Dashboard</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      color: #1a1a2e;
+      background: #f5f6fb;
+    }
+    nav.topbar {
+      height: 56px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 0 24px;
+      background: #ffffff;
+      border-bottom: 1px solid #e6e8f0;
+    }
+    nav.topbar .brand { font-weight: 700; margin-right: auto; }
+    nav.topbar button {
+      font: inherit;
+      cursor: pointer;
+      border: 1px solid #d5d8e4;
+      border-radius: 8px;
+      padding: 8px 14px;
+      background: #eef1fb;
+      color: #26304d;
+    }
+    main.view { padding: 40px 24px 96px; max-width: 720px; margin: 0 auto; }
+    .metric-card {
+      background: #ffffff;
+      border: 1px solid #e6e8f0;
+      border-radius: 16px;
+      padding: 28px;
+      box-shadow: 0 8px 24px rgba(30, 40, 90, 0.06);
+    }
+    .metric-card .value { font-size: 44px; font-weight: 800; margin: 8px 0 0; }
+    .report-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: #ffffff;
+      border: 1px solid #e6e8f0;
+      border-radius: 12px;
+      padding: 18px 22px;
+    }
+    .report-row .label { font-weight: 600; }
+  </style>
+</head>
+<body>
+  <!-- PAGE SCRIPT LIVES IN THE MAIN WORLD. The content script runs in an
+       ISOLATED world, so these history.pushState calls are exactly the ones the
+       old isolated-world monkey-patch could never see (the Vector dogfood bug). -->
+  <nav class="topbar">
+    <span class="brand">Acme Analytics</span>
+    <button id="go-a" data-testid="go-a" type="button">Overview</button>
+    <button id="go-b" data-testid="go-b" type="button">Reports</button>
+  </nav>
+  <main class="view" id="view"></main>
+
+  <script>
+    (function () {
+      var view = document.getElementById('view')
+      function render(path) {
+        if (path === '/spa-view-b') {
+          view.innerHTML =
+            '<h1>Reports</h1>' +
+            '<div class="report-row" data-testid="report">' +
+            '<span class="label">Weekly active users</span><span>12,940</span>' +
+            '</div>'
+        } else {
+          view.innerHTML =
+            '<h1>Overview</h1>' +
+            '<div class="metric-card" data-testid="metric">' +
+            '<div class="title">Monthly revenue</div>' +
+            '<p class="value">$48,201</p>' +
+            '</div>'
+        }
+      }
+      function nav(path) {
+        // MAIN-world pushState — no document reload.
+        history.pushState({ view: path }, '', path)
+        render(path)
+      }
+      document.getElementById('go-a').addEventListener('click', function () {
+        nav('/spa-view-a')
+      })
+      document.getElementById('go-b').addEventListener('click', function () {
+        nav('/spa-view-b')
+      })
+      // Give view A a stable client route BEFORE the session starts: replaceState
+      // (not pushState) so the first page entry is keyed to /spa-view-a, and the
+      // "back to A" button (pushState /spa-view-a) rebinds to it (restore).
+      var initial = location.pathname.indexOf('/spa-view') === 0 ? location.pathname : '/spa-view-a'
+      history.replaceState({ view: initial }, '', initial)
+      render(initial)
+    })()
+  </script>
+</body>
+</html>

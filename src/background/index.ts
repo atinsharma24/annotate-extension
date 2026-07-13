@@ -415,6 +415,9 @@ if (__E2E__) {
       drawRect: (x1: number, y1: number, x2: number, y2: number) =>
         call('drawRect', [x1, y1, x2, y2]),
       getToolbarVisible: () => call('getToolbarVisible', []),
+      pinBadgeCount: () => call('pinBadgeCount', []),
+      currentPageNum: () => call('currentPageNum', []),
+      currentUrl: () => call('currentUrl', []),
       flush: () => call('flush', []),
     }
   }

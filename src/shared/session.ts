@@ -85,10 +85,10 @@ function makePageId(): string {
 }
 
 /**
- * Always append a fresh page entry (opaque unique id) for `url` and return it.
- * There is deliberately NO reuse-by-URL heuristic: per-tab/per-visit binding is
- * owned by PageSession (sessionStorage `annotate_visit`), so a new visit — even
- * to a URL already in the session — is a NEW entry with independent annotations.
+ * Append a fresh page entry (opaque unique id) for `url` and return it. Reuse of
+ * an existing entry is decided by the caller: PageSession keys entries by URL
+ * (v1.4), rebinding to an existing entry when one exists and only calling this
+ * for a URL the session has never seen.
  */
 export function createPageEntry(s: Session, url: string, title: string): PageEntry {
   const entry: PageEntry = {

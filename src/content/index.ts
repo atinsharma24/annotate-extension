@@ -624,46 +624,51 @@ async function main(): Promise<void> {
     })
   }
 
-  // --- SPA route detection -------------------------------------------------
+  // --- SPA route detection (v1.4) ------------------------------------------
+  // Real SPAs call history.pushState in the page's MAIN world; a content script
+  // patching history in its ISOLATED world never sees those calls (the earlier
+  // monkey-patch was dead weight on real apps — the Vector dogfood bug). Instead:
+  //   • Primary: the Navigation API. `navigatesuccess` fires for pushState,
+  //     replaceState, hash changes AND back/forward, and the `window.navigation`
+  //     object is per-world but receives events for the underlying traversal, so
+  //     a content script hears MAIN-world route changes here.
+  //   • Fallback (no Navigation API): poll location.href every 500ms.
+  //   • Belt: popstate/hashchange are genuine cross-world DOM events; keep them,
+  //     deduped by the lastUrl guard (which updates synchronously before any
+  //     await, so overlapping signals for the same URL collapse to one handler).
+  // With URL-keyed continuity (page-session v1.4) there is no push-vs-replace
+  // distinction: ANY url change routes through the one rebind-or-create handler.
   let lastUrl = location.href
 
-  // pushState / popstate / hashchange are genuine navigations → new page entry.
   const handleUrlChange = async (): Promise<void> => {
     if (location.href === lastUrl) return
-    lastUrl = location.href
+    lastUrl = location.href // sync guard update BEFORE any await → collapses dupes
     // The pending auto-capture targets the page we're leaving — drop it. The new
     // page re-arms its own on the first mutation there.
     autoCapture.cancel()
+    // A half-typed note editor belongs to the page we're leaving — drop it so it
+    // can't bleed onto the next view.
+    textController.cancelNote()
+    // Rebind (or create) the entry for the new URL, then clear every rendered
+    // annotation and repaint from the (re)bound entry — returning to a page shows
+    // its feedback again; leaving hides it.
     await ps.onUrlChange(location.href, document.title)
     rerenderAll()
-    updateStatus()
+    updateStatus() // also refreshes the panel if it's open
+    if (panel && panel.isOpen) panel.refresh()
   }
 
-  // replaceState rewrites the CURRENT history slot, so it updates the current
-  // page entry in place rather than appending a new one.
-  const handleReplaceUrl = (): void => {
-    if (location.href === lastUrl) return
-    lastUrl = location.href
-    ps.updateCurrentUrl(location.href, document.title)
-    rerenderAll()
-    updateStatus()
-  }
-
-  const nativePush = history.pushState.bind(history)
-  const nativeReplace = history.replaceState.bind(history)
-  history.pushState = function (
-    this: History,
-    ...args: Parameters<History['pushState']>
-  ): void {
-    nativePush(...args)
+  const nav = (window as unknown as { navigation?: NavigationLike }).navigation
+  let urlPollTimer: ReturnType<typeof setInterval> | null = null
+  const onNavSuccess = (): void => {
     void handleUrlChange()
   }
-  history.replaceState = function (
-    this: History,
-    ...args: Parameters<History['replaceState']>
-  ): void {
-    nativeReplace(...args)
-    handleReplaceUrl()
+  if (nav) {
+    nav.addEventListener('navigatesuccess', onNavSuccess)
+  } else {
+    urlPollTimer = setInterval(() => {
+      void handleUrlChange()
+    }, 500)
   }
   const onPopState = (): void => {
     void handleUrlChange()
@@ -739,8 +744,11 @@ async function main(): Promise<void> {
   }
 
   function teardown(): void {
-    history.pushState = nativePush
-    history.replaceState = nativeReplace
+    if (nav) nav.removeEventListener('navigatesuccess', onNavSuccess)
+    if (urlPollTimer !== null) {
+      clearInterval(urlPollTimer)
+      urlPollTimer = null
+    }
     window.removeEventListener('popstate', onPopState)
     window.removeEventListener('hashchange', onHashChange)
     window.removeEventListener('pagehide', onPageHide)
@@ -856,6 +864,17 @@ function installTestApi(
     }) as (...args: never[]) => unknown,
     getToolbarVisible: (((): boolean =>
       overlay.toolbarEl.style.display !== 'none') as (...args: never[]) => unknown),
+    // Rendered pin badges on the CURRENT view (SPA nav proof: badges clear when a
+    // route change is detected and repaint when a seen route is rebound).
+    pinBadgeCount: (((): number =>
+      overlay.annotationLayerEl.querySelectorAll('button[data-pin-id]').length) as (
+      ...args: never[]
+    ) => unknown),
+    // 1-based index of the current page entry + its URL (SPA nav proof: a new
+    // route bumps the page number; returning to a seen route restores its index).
+    currentPageNum: (((): number =>
+      ps.session.pages.indexOf(ps.page) + 1) as (...args: never[]) => unknown),
+    currentUrl: (((): string => ps.page.url) as (...args: never[]) => unknown),
     // Mirrors onCapture's `await ps.flush()` — persist the in-memory page entry
     // to chrome.storage.local so the background's captureForTab/publishDryRun
     // hooks (which read storage) see it.
@@ -896,6 +915,14 @@ function installTestApi(
   }
   window.addEventListener('__annotate_test_call', testCallHandler)
   g[testHandlerKey] = testCallHandler
+}
+
+// Minimal shape of the Navigation API we rely on. Feature-detected at runtime
+// (`window.navigation`); typed narrowly here so we don't depend on the DOM lib
+// shipping the full Navigation typings across TS versions.
+interface NavigationLike {
+  addEventListener(type: 'navigatesuccess', listener: () => void): void
+  removeEventListener(type: 'navigatesuccess', listener: () => void): void
 }
 
 // --- helpers ---------------------------------------------------------------

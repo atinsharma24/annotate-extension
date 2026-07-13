@@ -4,36 +4,23 @@ import { __resetChromeStore } from '../setup'
 import { PageSession } from '../../src/content/page-session'
 import { createSession, loadSession, saveSession, discardSession } from '../../src/shared/session'
 
-// Minimal tab-scoped sessionStorage stub. Each PageSession reads
-// globalThis.sessionStorage at init; giving distinct stubs to two instances
-// simulates two independent browser tabs sharing one chrome.storage session.
-function makeVisitStorage(): Storage {
-  const m = new Map<string, string>()
-  return {
-    getItem: (k: string) => (m.has(k) ? m.get(k)! : null),
-    setItem: (k: string, v: string) => void m.set(k, String(v)),
-    removeItem: (k: string) => void m.delete(k),
-    clear: () => m.clear(),
-    key: () => null,
-    get length() { return m.size },
-  } as Storage
-}
+const note = (id: string, text: string): Parameters<PageSession['addNote']>[0] => ({
+  id,
+  attached_to: null,
+  anchor: { x: 1, y: 2 },
+  text,
+})
 
-function useVisitStorage(s: Storage): void {
-  Object.defineProperty(globalThis, 'sessionStorage', { value: s, configurable: true, writable: true })
-}
-
-describe('PageSession', () => {
+describe('PageSession (URL-keyed continuity)', () => {
   beforeEach(() => {
     __resetChromeStore()
-    useVisitStorage(makeVisitStorage()) // fresh per-tab visit binding each test
     vi.useFakeTimers()
   })
 
   it('creates a page entry for the current url and persists annotations debounced', async () => {
     await createSession()
     const ps = await PageSession.init('https://a.com/x', 'X')
-    ps.addNote({ id: 'N1', attached_to: null, anchor: { x: 1, y: 2 }, text: 'hi' })
+    ps.addNote(note('N1', 'hi'))
     await vi.advanceTimersByTimeAsync(600)
     const s = await loadSession()
     expect(s!.pages[0]!.notes).toHaveLength(1)
@@ -46,11 +33,11 @@ describe('PageSession', () => {
     expect(ps.page.page_id).not.toMatch(/^page-\d+$/)
   })
 
-  it('onUrlChange flushes and starts a new distinct page entry', async () => {
+  it('onUrlChange to an UNSEEN url starts a new distinct page entry', async () => {
     await createSession()
     const ps = await PageSession.init('https://a.com/x', 'X')
     const firstId = ps.page.page_id
-    ps.addNote({ id: 'N1', attached_to: null, anchor: { x: 1, y: 2 }, text: 'hi' })
+    ps.addNote(note('N1', 'hi'))
     await ps.onUrlChange('https://a.com/y', 'Y')
     const s = await loadSession()
     expect(s!.pages).toHaveLength(2)
@@ -60,56 +47,74 @@ describe('PageSession', () => {
     expect(s!.pages[0]!.notes).toHaveLength(1)
   })
 
-  it('rebinds to the SAME entry when re-initialized on the same page (reload)', async () => {
+  it('onUrlChange to a PREVIOUSLY-SEEN url rebinds to that entry (annotations restore, same page_id)', async () => {
     await createSession()
     const ps = await PageSession.init('https://a.com/x', 'X')
-    ps.addNote({ id: 'N1', attached_to: null, anchor: { x: 1, y: 2 }, text: 'hi' })
+    const idX = ps.page.page_id
+    ps.addNote(note('N1', 'on X'))
+    await ps.onUrlChange('https://a.com/y', 'Y') // leave X → fresh Y entry
+    const idY = ps.page.page_id
+    expect(idY).not.toBe(idX)
+    ps.addNote(note('N2', 'on Y'))
+    await ps.onUrlChange('https://a.com/x', 'X') // BACK to X → rebind, not a new entry
+    expect(ps.page.page_id).toBe(idX)
+    expect(ps.page.notes.map((n) => n.text)).toEqual(['on X']) // restored
+    const s = await loadSession()
+    expect(s!.pages).toHaveLength(2) // no third entry created for the revisit
+  })
+
+  it('init on a url that already exists in the loaded session rebinds to it (reload / reopen)', async () => {
+    await createSession()
+    const ps = await PageSession.init('https://a.com/x', 'X')
+    ps.addNote(note('N1', 'hi'))
     await ps.flush()
-    // Same tab (same sessionStorage binding) → reload rebinds, no new entry.
+    // Re-init on the same URL (reload, re-injection) → rebind, no new entry.
     const ps2 = await PageSession.init('https://a.com/x', 'X')
     expect(ps2.page.page_id).toBe(ps.page.page_id)
     expect(ps2.page.notes).toHaveLength(1)
     expect((await loadSession())!.pages).toHaveLength(1)
   })
 
-  it('two tabs on the same URL get distinct entries whose annotations never mix', async () => {
+  it('two tabs on the same URL SHARE that URL entry; different URLs never mix', async () => {
     await createSession()
-    const storageA = makeVisitStorage()
-    const storageB = makeVisitStorage()
-
-    useVisitStorage(storageA)
+    // Tab A pins the page and persists it.
     const tabA = await PageSession.init('https://a.com/x', 'X')
-    useVisitStorage(storageB)
-    const tabB = await PageSession.init('https://a.com/x', 'X')
-
-    expect(tabA.page.page_id).not.toBe(tabB.page.page_id)
-
-    tabA.addNote({ id: 'N1', attached_to: null, anchor: { x: 1, y: 2 }, text: 'from A' })
-    tabB.addNote({ id: 'N1', attached_to: null, anchor: { x: 3, y: 4 }, text: 'from B' })
+    tabA.addNote(note('N1', 'from A'))
     await tabA.flush()
-    await tabB.flush()
+    // Tab B opens the same URL → rebinds to A's entry (same page = same feedback).
+    const tabB = await PageSession.init('https://a.com/x', 'X')
+    expect(tabB.page.page_id).toBe(tabA.page.page_id)
+    expect(tabB.page.notes.map((n) => n.text)).toEqual(['from A'])
+    // A DIFFERENT URL is always a distinct entry, never shared.
+    const tabC = await PageSession.init('https://a.com/y', 'Y')
+    expect(tabC.page.page_id).not.toBe(tabA.page.page_id)
+  })
 
+  it('flush after a rebind preserves other pages', async () => {
+    await createSession()
+    const ps = await PageSession.init('https://a.com/x', 'X')
+    ps.addNote(note('N1', 'X1'))
+    await ps.onUrlChange('https://a.com/y', 'Y')
+    ps.addNote(note('N2', 'Y1'))
+    await ps.onUrlChange('https://a.com/x', 'X') // rebind to X
+    ps.addNote(note('N3', 'X2'))
+    await ps.flush()
     const s = (await loadSession())!
     expect(s.pages).toHaveLength(2)
-    const a = s.pages.find((p) => p.page_id === tabA.page.page_id)!
-    const b = s.pages.find((p) => p.page_id === tabB.page.page_id)!
-    expect(a.notes.map((n) => n.text)).toEqual(['from A'])
-    expect(b.notes.map((n) => n.text)).toEqual(['from B'])
+    const x = s.pages.find((p) => p.url === 'https://a.com/x')!
+    const y = s.pages.find((p) => p.url === 'https://a.com/y')!
+    expect(x.notes.map((n) => n.text)).toEqual(['X1', 'X2'])
+    expect(y.notes.map((n) => n.text)).toEqual(['Y1'])
   })
 
   it("a tab's flush preserves an entry another tab wrote to storage", async () => {
     await createSession()
-    const storageA = makeVisitStorage()
-    const storageB = makeVisitStorage()
-
-    useVisitStorage(storageA)
     const tabA = await PageSession.init('https://a.com/x', 'X') // pA, not yet saved
-    useVisitStorage(storageB)
     const tabB = await PageSession.init('https://a.com/y', 'Y')
-    tabB.addNote({ id: 'N1', attached_to: null, anchor: { x: 0, y: 0 }, text: 'B page' })
+    tabB.addNote(note('N1', 'B page'))
     await tabB.flush() // storage now has tabB's entry; tabA's in-memory session does NOT know it
 
-    tabA.addNote({ id: 'N1', attached_to: null, anchor: { x: 0, y: 0 }, text: 'A page' })
+    tabA.addNote(note('N1', 'A page'))
     await tabA.flush()
 
     const s = (await loadSession())!
@@ -125,7 +130,7 @@ describe('PageSession', () => {
   it('flush preserves background-written capture fields', async () => {
     await createSession()
     const ps = await PageSession.init('https://a.com/x', 'X')
-    ps.addNote({ id: 'N1', attached_to: null, anchor: { x: 1, y: 2 }, text: 'hi' })
+    ps.addNote(note('N1', 'hi'))
     await ps.flush()
     // simulate background CAPTURE_PAGE write
     const stored = (await loadSession())!
@@ -134,7 +139,7 @@ describe('PageSession', () => {
     stored.pages[0]!.viewport = { width: 100, height: 100, dpr: 1 }
     await saveSession(stored)
     // content mutates and flushes again — must NOT clobber
-    ps.addNote({ id: 'N2', attached_to: null, anchor: { x: 3, y: 4 }, text: 'more' })
+    ps.addNote(note('N2', 'more'))
     await ps.flush()
     const after = (await loadSession())!
     expect(after.pages[0]!.screenshot).toBe('data:image/png;base64,xxx')
@@ -145,8 +150,8 @@ describe('PageSession', () => {
   it('removeNote deletes a note by id and persists the removal', async () => {
     await createSession()
     const ps = await PageSession.init('https://a.com/x', 'X')
-    ps.addNote({ id: 'N1', attached_to: null, anchor: { x: 1, y: 2 }, text: 'hi' })
-    ps.addNote({ id: 'N2', attached_to: null, anchor: { x: 3, y: 4 }, text: 'bye' })
+    ps.addNote(note('N1', 'hi'))
+    ps.addNote(note('N2', 'bye'))
     ps.removeNote('N1')
     await ps.flush()
     const s = await loadSession()
@@ -157,8 +162,8 @@ describe('PageSession', () => {
     await createSession()
     const ps = await PageSession.init('https://a.com/x', 'X')
     const firstId = ps.page.page_id
-    ps.addNote({ id: 'N1', attached_to: null, anchor: { x: 1, y: 2 }, text: 'hi' })
-    ps.addNote({ id: 'N2', attached_to: null, anchor: { x: 3, y: 4 }, text: 'bye' })
+    ps.addNote(note('N1', 'hi'))
+    ps.addNote(note('N2', 'bye'))
     await ps.onUrlChange('https://a.com/y', 'Y') // a new entry becomes current
     expect(ps.page.page_id).not.toBe(firstId)
     ps.removeFromPage(firstId, 'notes', 'N1')
@@ -181,7 +186,7 @@ describe('PageSession', () => {
   it('editNoteInPage updates a note text and persists', async () => {
     await createSession()
     const ps = await PageSession.init('https://a.com/x', 'X')
-    ps.addNote({ id: 'N1', attached_to: null, anchor: { x: 1, y: 2 }, text: 'hi' })
+    ps.addNote(note('N1', 'hi'))
     ps.editNoteInPage(ps.page.page_id, 'N1', 'edited text')
     await ps.flush()
     const s = await loadSession()
@@ -201,7 +206,7 @@ describe('PageSession', () => {
   it('flush does not resurrect a discarded session', async () => {
     await createSession()
     const ps = await PageSession.init('https://a.com/x', 'X')
-    ps.addNote({ id: 'N1', attached_to: null, anchor: { x: 1, y: 2 }, text: 'hi' })
+    ps.addNote(note('N1', 'hi'))
     await discardSession()
     await ps.flush()
     expect(await loadSession()).toBeNull()

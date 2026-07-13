@@ -290,9 +290,10 @@ test('multi-page journey: navigation re-injection + one cross-page bundle (KR pe
       }
     }
 
-    // --- "keep browsing / come back": navigate to a THIRD page -------------
-    // Returning to a seen URL is a NEW entry by design (page-03). We do NOT
-    // annotate it — it must not pollute the export.
+    // --- "keep browsing / come back": navigate BACK to page 1 --------------
+    // v1.4 URL-keyed continuity: returning to a seen URL REBINDS to its existing
+    // entry (page-01), it does NOT fork a new page-03. page-01's annotation is
+    // restored, so the bundle still holds exactly the two annotated pages.
     await page.goto(PAGE1)
     await page.bringToFront()
     const reappeared3 = await waitForOverlay(page, 10_000)
@@ -311,14 +312,16 @@ test('multi-page journey: navigation re-injection + one cross-page bundle (KR pe
       }
     }
 
-    // --- publish again: the un-annotated third page is pruned/absent -------
+    // --- publish again: still exactly the two pages ------------------------
+    // Because the revisit rebound to page-01 (not a new page-03), the bundle is
+    // unchanged: two annotated pages, page-01 + page-02, nothing forked.
     const zipB64b = await sw.evaluate(
       () => (globalThis as unknown as { publishDryRun: () => Promise<string> }).publishDryRun(),
     )
     const filesB = unzipSync(Uint8Array.from(atob(zipB64b), (c) => c.charCodeAt(0)))
     const annB = JSON.parse(strFromU8(filesB['annotations.json']!)) as AnnFile
 
-    // Still exactly the two annotated pages — no empty page-03 in the bundle.
+    // Still exactly the two annotated pages — the revisit rebound, no page-03.
     expect(annB.pages.length).toBe(2)
     expect(annB.pages.every((p) => p.elements.length > 0 || p.screenshot !== null)).toBe(true)
     expect(annB.pages.some((p) => p.page_id === 'page-03')).toBe(false)

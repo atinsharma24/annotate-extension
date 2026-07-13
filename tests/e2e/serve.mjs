@@ -19,7 +19,11 @@ createServer(async (req, res) => {
   try {
     const path = decodeURIComponent((req.url || '/').split('?')[0])
     const safe = normalize(path).replace(/^(\.\.[/\\])+/, '')
-    const file = join(ROOT, safe === '/' ? 'testpage.html' : safe)
+    // SPA fallback: the spa.html fixture pushState's to /spa-view-a and
+    // /spa-view-b (client-side routes with no backing file). Rewrite those paths
+    // to spa.html so a real load/reload of a deep link resolves instead of 404ing.
+    const rewritten = safe.startsWith('/spa-view') ? '/spa.html' : safe
+    const file = join(ROOT, rewritten === '/' ? 'testpage.html' : rewritten)
     const body = await readFile(file)
     res.writeHead(200, { 'Content-Type': TYPES[extname(file)] || 'application/octet-stream' })
     res.end(body)
