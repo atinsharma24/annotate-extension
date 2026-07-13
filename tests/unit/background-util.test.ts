@@ -1,5 +1,25 @@
 import { describe, it, expect } from 'vitest'
-import { downloadStamp, bytesToBase64, zipToDataUrl } from '../../src/background/util'
+import { downloadStamp, bytesToBase64, zipToDataUrl, prunEmptyPages } from '../../src/background/util'
+import type { PageEntry, Session } from '../../src/shared/types'
+
+function makePage(id: string, over: Partial<PageEntry> = {}): PageEntry {
+  return {
+    page_id: id,
+    url: `https://a.com/${id}`,
+    title: id,
+    captured_at: null,
+    viewport: null,
+    screenshot: null,
+    elements: [],
+    drawings: [],
+    notes: [],
+    ...over,
+  }
+}
+
+function makeSession(pages: PageEntry[]): Session {
+  return { id: 's', created_at: '2026-07-13T00:00:00.000Z', status: 'active', pages }
+}
 
 describe('downloadStamp', () => {
   it('formats an ISO timestamp into a filename-safe stamp (colons/dots → dashes, trimmed to seconds)', () => {
@@ -42,5 +62,52 @@ describe('zipToDataUrl', () => {
     expect(url.startsWith('data:application/zip;base64,')).toBe(true)
     const b64 = url.slice('data:application/zip;base64,'.length)
     expect(Array.from(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)))).toEqual([80, 75, 3, 4])
+  })
+})
+
+describe('prunEmptyPages', () => {
+  it('drops pages with zero elements, drawings, notes and no screenshot', () => {
+    const s = makeSession([
+      makePage('page-01', { notes: [{ id: 'N1', attached_to: null, text: 'hi' }] }),
+      makePage('page-02'), // empty → pruned
+      makePage('page-03', { screenshot: 'data:image/png;base64,xxx' }),
+    ])
+    const pruned = prunEmptyPages(s)
+    expect(pruned.pages.map((p) => p.page_id)).toEqual(['page-01', 'page-03'])
+  })
+
+  it('does not renumber surviving page_ids', () => {
+    const s = makeSession([
+      makePage('page-01'), // empty → pruned
+      makePage('page-02', { drawings: [{ id: 'D1', type: 'pen', color: '#000', points: [[0, 0]] }] }),
+    ])
+    const pruned = prunEmptyPages(s)
+    expect(pruned.pages.map((p) => p.page_id)).toEqual(['page-02'])
+  })
+
+  it('keeps a page with only a screenshot (captured but unannotated)', () => {
+    const s = makeSession([makePage('page-01', { screenshot: 'data:image/png;base64,xxx' })])
+    expect(prunEmptyPages(s).pages).toHaveLength(1)
+  })
+
+  it('keeps a page with only pinned elements', () => {
+    const el = {
+      id: 'E1', selector: 'div', tag: 'div', element_id: null, classes: [],
+      bbox_viewport: { x: 0, y: 0, w: 1, h: 1 }, bbox_document: { x: 0, y: 0, w: 1, h: 1 },
+      text_excerpt: '', computed_css: {}, parent_layout: {},
+    }
+    const s = makeSession([makePage('page-01', { elements: [el] })])
+    expect(prunEmptyPages(s).pages).toHaveLength(1)
+  })
+
+  it('returns an empty pages array when everything is empty', () => {
+    const s = makeSession([makePage('page-01'), makePage('page-02')])
+    expect(prunEmptyPages(s).pages).toHaveLength(0)
+  })
+
+  it('is pure — does not mutate the input session', () => {
+    const s = makeSession([makePage('page-01'), makePage('page-02', { notes: [{ id: 'N1', attached_to: null, text: 'x' }] })])
+    prunEmptyPages(s)
+    expect(s.pages).toHaveLength(2)
   })
 })

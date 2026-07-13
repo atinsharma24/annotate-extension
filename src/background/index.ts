@@ -12,7 +12,7 @@ import { capturePage, isRestrictedUrl, type CaptureDeps, type Viewport } from '.
 import { buildZip } from './bundle'
 import { createSession, loadSession, saveSession, discardSession } from '../shared/session'
 import type { Msg, MsgResponse } from '../shared/types'
-import { downloadStamp, zipToDataUrl } from './util'
+import { downloadStamp, zipToDataUrl, prunEmptyPages } from './util'
 
 // --- annotating-tabs tracking (chrome.storage.session) ----------------------
 
@@ -218,10 +218,16 @@ function makeCaptureDeps(windowId: number | undefined): CaptureDeps {
 async function handlePublish(): Promise<void> {
   const session = await loadSession()
   if (!session || session.pages.length === 0) throw new Error('Nothing to publish')
+  // Drop eagerly-created but never-annotated page entries (design §2). Do this
+  // before marking `publishing` so an all-empty session throws with the session
+  // left intact and 'active'.
+  const pruned = prunEmptyPages(session)
+  if (pruned.pages.length === 0) throw new Error('Nothing to publish')
   session.status = 'publishing'
+  pruned.status = 'publishing'
   await saveSession(session)
   // Uncaptured pages still export (design §3) — annotations are data without pixels.
-  const zip = buildZip(session, chrome.runtime.getManifest().version)
+  const zip = buildZip(pruned, chrome.runtime.getManifest().version)
   const stamp = downloadStamp(session.created_at)
   const url = zipToDataUrl(zip)
   await chrome.downloads.download({ url, filename: `feedback-session-${stamp}.zip` })

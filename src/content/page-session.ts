@@ -67,16 +67,86 @@ export class PageSession {
     return nextId(this.session, kind)
   }
 
+  /**
+   * SPA replaceState: the current entry IS the new URL (same history slot), so
+   * update it in place rather than appending a new page entry.
+   */
+  updateCurrentUrl(url: string, title: string): void {
+    this.page.url = url
+    this.page.title = title
+    this.markDirty()
+  }
+
   // --- persistence ----------------------------------------------------------
 
-  /** Persist the whole session now, cancelling any pending debounced flush. */
+  /**
+   * Persist the whole session now, cancelling any pending debounced flush.
+   *
+   * Read-merge-write: content owns annotations, the background owns capture
+   * fields (screenshot/captured_at/viewport, elements[].stale). The in-memory
+   * session is loaded once at init and never learns the background's writes, so
+   * before saving we copy those fields back FROM storage into memory — otherwise
+   * a post-capture flush would clobber the screenshot with the stale null we
+   * booted with. flush is the single merge point of the two writers.
+   *
+   * Guards: if storage has no session (discarded mid-flight) we do NOT resurrect
+   * it. And we skip the save entirely when nothing is dirty and nothing merged.
+   */
   async flush(): Promise<void> {
     if (this.timer !== null) {
       clearTimeout(this.timer)
       this.timer = null
     }
+    const stored = await loadSession()
+    if (!stored) {
+      // Session was discarded while a flush was pending — do not recreate it.
+      this.dirty = false
+      return
+    }
+    const merged = this.mergeCaptureFields(stored)
+    if (!this.dirty && !merged) return
     this.dirty = false
     await saveSession(this.session)
+  }
+
+  /**
+   * Copy background-owned capture fields from `stored` into the in-memory
+   * session (match pages by page_id, elements by id). Returns true if any
+   * in-memory field actually changed.
+   */
+  private mergeCaptureFields(stored: Session): boolean {
+    let changed = false
+    const storedPages = new Map(stored.pages.map((p) => [p.page_id, p]))
+    for (const page of this.session.pages) {
+      const sp = storedPages.get(page.page_id)
+      if (!sp) continue
+      if (page.screenshot !== sp.screenshot) {
+        page.screenshot = sp.screenshot
+        changed = true
+      }
+      if (page.captured_at !== sp.captured_at) {
+        page.captured_at = sp.captured_at
+        changed = true
+      }
+      if (page.viewport !== sp.viewport) {
+        page.viewport = sp.viewport
+        changed = true
+      }
+      const storedEls = new Map(sp.elements.map((e) => [e.id, e]))
+      for (const el of page.elements) {
+        const se = storedEls.get(el.id)
+        if (se && se.stale !== undefined) {
+          if (el.stale !== se.stale) {
+            el.stale = se.stale
+            changed = true
+          }
+        } else if (el.stale !== undefined) {
+          delete el.stale
+          changed = true
+        }
+      }
+    }
+    return changed
   }
 
   /**

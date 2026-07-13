@@ -146,19 +146,19 @@ async function main(): Promise<void> {
 
   // Set the current draw color at stroke start (capture phase runs before the
   // DrawController's own bubble-phase pointerdown handler).
-  canvas.addEventListener(
-    'pointerdown',
-    () => drawController.setColor(overlay.color),
-    true,
-  )
+  const onCanvasPointerDown = (): void => {
+    drawController.setColor(overlay.color)
+  }
+  canvas.addEventListener('pointerdown', onCanvasPointerDown, true)
 
   // Text surface: click → begin a note there; lift the editor above the surface
   // so its textarea is interactive.
-  textSurface.addEventListener('click', (e) => {
+  const onTextSurfaceClick = (e: MouseEvent): void => {
     textController.beginNote(e.clientX, e.clientY)
     const editor = layer.querySelector('.annotate-note-editor') as HTMLElement | null
     if (editor) editor.style.zIndex = '2147483646'
-  })
+  }
+  textSurface.addEventListener('click', onTextSurfaceClick)
 
   // --- layout sizing -------------------------------------------------------
   function sizeCanvas(): void {
@@ -346,10 +346,21 @@ async function main(): Promise<void> {
   // --- SPA route detection -------------------------------------------------
   let lastUrl = location.href
 
+  // pushState / popstate / hashchange are genuine navigations → new page entry.
   const handleUrlChange = async (): Promise<void> => {
     if (location.href === lastUrl) return
     lastUrl = location.href
     await ps.onUrlChange(location.href, document.title)
+    rerenderAll()
+    updateStatus()
+  }
+
+  // replaceState rewrites the CURRENT history slot, so it updates the current
+  // page entry in place rather than appending a new one.
+  const handleReplaceUrl = (): void => {
+    if (location.href === lastUrl) return
+    lastUrl = location.href
+    ps.updateCurrentUrl(location.href, document.title)
     rerenderAll()
     updateStatus()
   }
@@ -368,12 +379,16 @@ async function main(): Promise<void> {
     ...args: Parameters<History['replaceState']>
   ): void {
     nativeReplace(...args)
-    void handleUrlChange()
+    handleReplaceUrl()
   }
   const onPopState = (): void => {
     void handleUrlChange()
   }
+  const onHashChange = (): void => {
+    void handleUrlChange()
+  }
   window.addEventListener('popstate', onPopState)
+  window.addEventListener('hashchange', onHashChange)
 
   // --- persistence lifecycle -----------------------------------------------
   const onPageHide = (): void => {
@@ -417,6 +432,7 @@ async function main(): Promise<void> {
     history.pushState = nativePush
     history.replaceState = nativeReplace
     window.removeEventListener('popstate', onPopState)
+    window.removeEventListener('hashchange', onHashChange)
     window.removeEventListener('pagehide', onPageHide)
     document.removeEventListener('visibilitychange', onVisibility)
     window.removeEventListener('resize', onResize)
@@ -424,7 +440,13 @@ async function main(): Promise<void> {
     overlay.hostEl.removeEventListener('annotate:capture', onCapture)
     overlay.hostEl.removeEventListener('annotate:publish', onPublish)
     overlay.hostEl.removeEventListener('annotate:discard', onDiscard)
+    canvas.removeEventListener('pointerdown', onCanvasPointerDown, true)
+    textSurface.removeEventListener('click', onTextSurfaceClick)
     chrome.runtime.onMessage.removeListener(messageHandler)
+    if (statusTimer) {
+      clearTimeout(statusTimer)
+      statusTimer = null
+    }
     drawController.detach()
     selectController.detach()
     ;(window as unknown as { __annotateInjected?: boolean }).__annotateInjected = false

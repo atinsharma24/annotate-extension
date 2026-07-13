@@ -2,7 +2,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { __resetChromeStore } from '../setup'
 import { PageSession } from '../../src/content/page-session'
-import { createSession, loadSession } from '../../src/shared/session'
+import { createSession, loadSession, saveSession, discardSession } from '../../src/shared/session'
 
 describe('PageSession', () => {
   beforeEach(() => { __resetChromeStore(); vi.useFakeTimers() })
@@ -33,5 +33,34 @@ describe('PageSession', () => {
     await ps.flush()
     const ps2 = await PageSession.init('https://a.com/x', 'X')  // simulates reload
     expect(ps2.page.notes).toHaveLength(1)
+  })
+
+  it('flush preserves background-written capture fields', async () => {
+    await createSession()
+    const ps = await PageSession.init('https://a.com/x', 'X')
+    ps.addNote({ id: 'N1', attached_to: null, anchor: { x: 1, y: 2 }, text: 'hi' })
+    await ps.flush()
+    // simulate background CAPTURE_PAGE write
+    const stored = (await loadSession())!
+    stored.pages[0]!.screenshot = 'data:image/png;base64,xxx'
+    stored.pages[0]!.captured_at = '2026-07-13T15:00:00Z'
+    stored.pages[0]!.viewport = { width: 100, height: 100, dpr: 1 }
+    await saveSession(stored)
+    // content mutates and flushes again — must NOT clobber
+    ps.addNote({ id: 'N2', attached_to: null, anchor: { x: 3, y: 4 }, text: 'more' })
+    await ps.flush()
+    const after = (await loadSession())!
+    expect(after.pages[0]!.screenshot).toBe('data:image/png;base64,xxx')
+    expect(after.pages[0]!.captured_at).toBe('2026-07-13T15:00:00Z')
+    expect(after.pages[0]!.notes).toHaveLength(2)
+  })
+
+  it('flush does not resurrect a discarded session', async () => {
+    await createSession()
+    const ps = await PageSession.init('https://a.com/x', 'X')
+    ps.addNote({ id: 'N1', attached_to: null, anchor: { x: 1, y: 2 }, text: 'hi' })
+    await discardSession()
+    await ps.flush()
+    expect(await loadSession()).toBeNull()
   })
 })
