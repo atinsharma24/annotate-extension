@@ -29,6 +29,7 @@ export interface Note {
   attached_to: string | null      // element id or null
   anchor?: { x: number; y: number } // document coords, floating notes only
   text: string
+  priority?: 1 | 2 | 3            // 1 = highest; absent when unset
 }
 
 export interface PageEntry {

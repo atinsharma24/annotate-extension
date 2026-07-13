@@ -142,7 +142,7 @@ test('annotate → capture → publish produces a valid, re-resolvable bundle (K
         drawings: { type: string; points: [number, number][] }[]
       }[]
     }
-    expect(ann.schema_version).toBe('1.1')
+    expect(ann.schema_version).toBe('1.2')
 
     const allElements = ann.pages.flatMap((p) => p.elements)
     expect(allElements.length).toBeGreaterThanOrEqual(5)

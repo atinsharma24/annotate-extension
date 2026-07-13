@@ -15,7 +15,11 @@ export interface PanelDeps {
   onDeleteElement(pageId: string, id: string): void
   onDeleteDrawing(pageId: string, id: string): void
   onDeleteNote(pageId: string, id: string): void
-  onEditNote(pageId: string, id: string, text: string): void
+  /**
+   * Save a note edit. The panel ALWAYS passes the editor's current priority
+   * state as the 4th arg: 1|2|3 to set, or null to clear.
+   */
+  onEditNote(pageId: string, id: string, text: string, priority: 1 | 2 | 3 | null): void
   onJumpTo(kind: JumpKind, pageId: string, id: string): void
   /**
    * Optional: re-capture the CURRENT page's screenshot. When present, the
@@ -32,6 +36,13 @@ export interface Panel {
   toggle(): void
   refresh(): void
   readonly isOpen: boolean
+}
+
+// Priority palette (P1 highest): red / orange / slate gray. Matches text.ts.
+const PRIORITY_COLORS: Record<1 | 2 | 3, string> = {
+  1: '#e5484d',
+  2: '#f5a524',
+  3: '#8b8d98',
 }
 
 function truncate(s: string, max: number): string {
@@ -117,8 +128,30 @@ export function createPanel(deps: PanelDeps): Panel {
     row.appendChild(del)
   }
 
-  function makeNoteRow(page: PageEntry, note: { id: string; text: string }, isCurrent: boolean): HTMLElement {
+  function makePriorityChip(priority: 1 | 2 | 3): HTMLElement {
+    const chip = document.createElement('span')
+    chip.className = 'annotate-panel-priority'
+    chip.dataset['priority'] = String(priority)
+    chip.textContent = `P${priority}`
+    chip.style.cssText =
+      `flex:none;min-width:20px;height:18px;padding:0 5px;border-radius:9px;` +
+      `font-weight:700;font-size:10px;line-height:18px;text-align:center;` +
+      `color:#ffffff;background:${PRIORITY_COLORS[priority]};`
+    return chip
+  }
+
+  function makeNoteRow(
+    page: PageEntry,
+    note: { id: string; text: string; priority?: 1 | 2 | 3 },
+    isCurrent: boolean,
+  ): HTMLElement {
     const row = makeChip('note', note.id, truncate(note.text, 60), 'note', page.page_id, note.id, isCurrent)
+
+    // Prioritized notes show a colored P-chip right after the N-badge.
+    if (note.priority) {
+      const txt = row.querySelector('.annotate-panel-rowtext')
+      row.insertBefore(makePriorityChip(note.priority), txt)
+    }
 
     const edit = document.createElement('button')
     edit.type = 'button'
@@ -136,7 +169,11 @@ export function createPanel(deps: PanelDeps): Panel {
     return row
   }
 
-  function startEdit(row: HTMLElement, pageId: string, note: { id: string; text: string }): void {
+  function startEdit(
+    row: HTMLElement,
+    pageId: string,
+    note: { id: string; text: string; priority?: 1 | 2 | 3 },
+  ): void {
     if (row.querySelector('.annotate-panel-editor')) return
     const editor = document.createElement('div')
     editor.className = 'annotate-panel-editor'
@@ -145,6 +182,44 @@ export function createPanel(deps: PanelDeps): Panel {
     ta.className = 'annotate-panel-textarea'
     ta.value = note.text
     editor.appendChild(ta)
+
+    // Priority toggle row: three chips (P1/P2/P3). Clicking the active chip
+    // clears it. Seeded from the note's current priority.
+    let editPriority: 1 | 2 | 3 | null = note.priority ?? null
+    const priRow = document.createElement('div')
+    priRow.className = 'annotate-panel-priorityrow'
+    priRow.style.cssText = 'display:flex;gap:4px;'
+    const priChips = {} as Record<1 | 2 | 3, HTMLButtonElement>
+    const updatePri = (): void => {
+      ;([1, 2, 3] as const).forEach((lvl) => {
+        const chip = priChips[lvl]
+        const color = PRIORITY_COLORS[lvl]
+        const active = editPriority === lvl
+        chip.style.background = active ? color : 'transparent'
+        chip.style.color = active ? '#ffffff' : color
+        chip.style.borderColor = color
+        chip.setAttribute('aria-pressed', active ? 'true' : 'false')
+      })
+    }
+    ;([1, 2, 3] as const).forEach((lvl) => {
+      const chip = document.createElement('button')
+      chip.type = 'button'
+      chip.className = 'annotate-panel-prichip'
+      chip.dataset['priority'] = String(lvl)
+      chip.textContent = `P${lvl}`
+      chip.style.cssText =
+        'appearance:none;cursor:pointer;font:inherit;font-size:10px;font-weight:700;' +
+        'line-height:1;padding:3px 7px;border-radius:9px;border:1px solid;'
+      chip.addEventListener('click', (e) => {
+        e.stopPropagation()
+        editPriority = editPriority === lvl ? null : lvl
+        updatePri()
+      })
+      priChips[lvl] = chip
+      priRow.appendChild(chip)
+    })
+    updatePri()
+    editor.appendChild(priRow)
 
     const actions = document.createElement('div')
     actions.className = 'annotate-panel-editactions'
@@ -162,7 +237,7 @@ export function createPanel(deps: PanelDeps): Panel {
     editor.appendChild(actions)
 
     function commit(): void {
-      deps.onEditNote(pageId, note.id, ta.value)
+      deps.onEditNote(pageId, note.id, ta.value, editPriority)
       refresh()
     }
     function abort(): void {

@@ -173,7 +173,8 @@ describe('createPanel', () => {
     })
     const save = row.querySelector('.annotate-panel-save') as HTMLElement
     save.click()
-    expect(deps.onEditNote).toHaveBeenCalledWith('page-01', 'N1', 'Reworded feedback')
+    // Panel always passes the editor's priority state (null when unset).
+    expect(deps.onEditNote).toHaveBeenCalledWith('page-01', 'N1', 'Reworded feedback', null)
   })
 
   it('Enter saves the note edit, Esc cancels', () => {
@@ -196,7 +197,49 @@ describe('createPanel', () => {
     ta = row.querySelector('textarea') as HTMLTextAreaElement
     ta.value = 'saved via enter'
     ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
-    expect(deps.onEditNote).toHaveBeenCalledWith('page-01', 'N1', 'saved via enter')
+    expect(deps.onEditNote).toHaveBeenCalledWith('page-01', 'N1', 'saved via enter', null)
+  })
+
+  it('renders a priority chip on prioritized note rows', () => {
+    session.pages[0]!.notes[0]!.priority = 1
+    const panel = createPanel(mkDeps(session))
+    panel.refresh()
+    const row = panel.el.querySelector('[data-kind="note"][data-id="N1"]')!
+    const chip = row.querySelector('.annotate-panel-priority') as HTMLElement
+    expect(chip).not.toBeNull()
+    expect(chip.dataset['priority']).toBe('1')
+    expect(chip.textContent).toBe('P1')
+  })
+
+  it('note edit exposes a priority toggle row and passes the chosen priority', () => {
+    const deps = mkDeps(session, 'page-01')
+    const panel = createPanel(deps)
+    panel.refresh()
+    const row = panel.el.querySelector('[data-kind="note"][data-id="N1"]')!
+    ;(row.querySelector('.annotate-panel-edit') as HTMLElement).click()
+    // Three toggle chips are present.
+    const chips = row.querySelectorAll('.annotate-panel-prichip')
+    expect(chips).toHaveLength(3)
+    // Select P2, then save.
+    const p2 = row.querySelector('.annotate-panel-prichip[data-priority="2"]') as HTMLElement
+    p2.click()
+    ;(row.querySelector('.annotate-panel-save') as HTMLElement).click()
+    expect(deps.onEditNote).toHaveBeenCalledWith('page-01', 'N1', 'This price feels too high for the value', 2)
+  })
+
+  it('note edit seeds the priority row from the note and clears on re-click', () => {
+    session.pages[0]!.notes[0]!.priority = 3
+    const deps = mkDeps(session, 'page-01')
+    const panel = createPanel(deps)
+    panel.refresh()
+    const row = panel.el.querySelector('[data-kind="note"][data-id="N1"]')!
+    ;(row.querySelector('.annotate-panel-edit') as HTMLElement).click()
+    const p3 = row.querySelector('.annotate-panel-prichip[data-priority="3"]') as HTMLElement
+    // Seeded active → clicking the active chip clears the selection to null.
+    expect(p3.getAttribute('aria-pressed')).toBe('true')
+    p3.click()
+    ;(row.querySelector('.annotate-panel-save') as HTMLElement).click()
+    expect(deps.onEditNote).toHaveBeenCalledWith('page-01', 'N1', 'This price feels too high for the value', null)
   })
 
   it('row click on the current page jumps via onJumpTo', () => {

@@ -26,7 +26,7 @@ const session: Session = {
 describe('export', () => {
   it('annotations.json renumbers page_id, rewrites screenshot to bundle path, and matches schema', () => {
     const out = JSON.parse(buildAnnotationsJson(session))
-    expect(out.schema_version).toBe('1.1')
+    expect(out.schema_version).toBe('1.2')
     expect(out.session_id).toBe('abc')
     // Opaque internal id is renumbered to the pretty export id by array order.
     expect(out.pages[0].page_id).toBe('page-01')
@@ -47,6 +47,43 @@ describe('export', () => {
     expect(md).toContain('https://app.example.com/pricing')
     expect(md).toContain('**N1** (on E1 `button.cta` — “Start free trial”): Align with card top edge')
     expect(md).toContain('**N2** (floating): Feels cramped')
+  })
+
+  it('annotations.json omits the priority key when a note has no priority', () => {
+    const out = JSON.parse(buildAnnotationsJson(session))
+    // Neither N1 nor N2 in the base session is prioritized.
+    expect(out.pages[0].notes[0]).not.toHaveProperty('priority')
+    expect(out.pages[0].notes[1]).not.toHaveProperty('priority')
+  })
+
+  it('annotations.json carries priority on prioritized notes', () => {
+    const s = structuredClone(session)
+    s.pages[0]!.notes[0]!.priority = 1
+    const out = JSON.parse(buildAnnotationsJson(s))
+    expect(out.pages[0].notes[0].priority).toBe(1)
+  })
+
+  it('notes.md tags prioritized notes and emits a Priorities section', () => {
+    const s = structuredClone(session)
+    s.pages[0]!.notes[0]!.priority = 2 // N1
+    s.pages[0]!.notes[1]!.priority = 1 // N2
+    const md = buildNotesMd(s)
+    // Priorities section right after the H1, P1 before P2.
+    const hIdx = md.indexOf('# Feedback notes')
+    const prioIdx = md.indexOf('## Priorities')
+    const pageIdx = md.indexOf('## page-01')
+    expect(prioIdx).toBeGreaterThan(hIdx)
+    expect(prioIdx).toBeLessThan(pageIdx)
+    expect(md).toContain('- P1 · page-01 · N2: Feels cramped')
+    expect(md).toContain('- P2 · page-01 · N1: Align with card top edge')
+    expect(md.indexOf('- P1 · page-01 · N2')).toBeLessThan(md.indexOf('- P2 · page-01 · N1'))
+    // Inline note lines carry the [P#] tag next to the id.
+    expect(md).toContain('**N1** [P2] (on E1')
+    expect(md).toContain('**N2** [P1] (floating): Feels cramped')
+  })
+
+  it('notes.md omits the Priorities section when no note is prioritized', () => {
+    expect(buildNotesMd(session)).not.toContain('## Priorities')
   })
 
   it('manifest.json has session metadata', () => {

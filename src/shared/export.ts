@@ -16,7 +16,7 @@ export function exportPageId(index: number): string {
 
 export function buildAnnotationsJson(s: Session): string {
   return JSON.stringify({
-    schema_version: '1.1',
+    schema_version: '1.2',
     session_id: s.id,
     created_at: s.created_at,
     pages: s.pages.map((p, i) => ({
@@ -28,16 +28,37 @@ export function buildAnnotationsJson(s: Session): string {
 }
 
 function noteLine(p: PageEntry, n: PageEntry['notes'][number]): string {
+  const pri = n.priority ? ` [P${n.priority}]` : ''
   if (n.attached_to) {
     const el = p.elements.find((e) => e.id === n.attached_to)
     const ref = el ? ` \`${el.selector}\` — “${el.text_excerpt}”` : ''
-    return `- **${n.id}** (on ${n.attached_to}${ref}): ${n.text}`
+    return `- **${n.id}**${pri} (on ${n.attached_to}${ref}): ${n.text}`
   }
-  return `- **${n.id}** (floating): ${n.text}`
+  return `- **${n.id}**${pri} (floating): ${n.text}`
 }
 
 export function buildNotesMd(s: Session): string {
   const parts = [`# Feedback notes — session ${s.id}`, '']
+
+  // Priorities summary (P1 → P2 → P3, document order within a level). Emitted
+  // right after the H1 and only when at least one prioritized note exists.
+  const prioritized: { priority: 1 | 2 | 3; pageId: string; id: string; text: string }[] = []
+  s.pages.forEach((p, i) => {
+    const pageId = exportPageId(i)
+    for (const n of p.notes) {
+      if (n.priority) prioritized.push({ priority: n.priority, pageId, id: n.id, text: n.text })
+    }
+  })
+  if (prioritized.length) {
+    // Stable sort keeps document order within each priority level.
+    prioritized.sort((a, b) => a.priority - b.priority)
+    parts.push('## Priorities', '')
+    for (const item of prioritized) {
+      parts.push(`- P${item.priority} · ${item.pageId} · ${item.id}: ${item.text.slice(0, 80)}`)
+    }
+    parts.push('')
+  }
+
   s.pages.forEach((p, i) => {
     if (p.notes.length === 0) return
     // Heading uses the export-time page number (array index) so it matches the

@@ -29,6 +29,14 @@ export interface TextDeps {
 const EDITOR_W = 280
 const EDITOR_H = 140
 
+// Priority palette (P1 highest). styles.ts is owned by another agent, so these
+// live inline here: P1 red, P2 orange, P3 slate gray.
+export const PRIORITY_COLORS: Record<1 | 2 | 3, string> = {
+  1: '#e5484d',
+  2: '#f5a524',
+  3: '#8b8d98',
+}
+
 interface PendingNote {
   attachedTo: string | null
   anchor: Point | null // document coords; null for element-attached notes
@@ -44,6 +52,12 @@ export class TextController {
   private deps: TextDeps
   private pending: PendingNote | null = null
   private editorEl: HTMLElement | null = null
+  // Priority selected in the currently-open editor (null = none). Reset each
+  // time an editor opens/closes.
+  private pendingPriority: 1 | 2 | 3 | null = null
+  // Re-paints the editor's priority chips to match pendingPriority. Set while an
+  // editor is open (so the keyboard shortcut can refresh it); null otherwise.
+  private updatePriorityChips: (() => void) | null = null
 
   constructor(deps: TextDeps) {
     this.deps = deps
@@ -94,6 +108,9 @@ export class TextController {
           anchor: { x: pending.anchor!.x, y: pending.anchor!.y },
           text: trimmed,
         }
+    // Attach the selected priority only when set, so the key is absent (not
+    // undefined) on unprioritized notes and JSON omits it on export.
+    if (this.pendingPriority) note.priority = this.pendingPriority
     this.deps.addNote(note)
     this.closeEditor()
     this.pending = null
@@ -122,6 +139,9 @@ export class TextController {
     const pending = this.pending
     if (!pending) return
 
+    // Fresh editor → no priority selected yet.
+    this.pendingPriority = null
+
     const editor = document.createElement('div')
     editor.className = 'annotate-note-editor'
     // Position in DOCUMENT space (position: absolute inside the annotation
@@ -139,7 +159,12 @@ export class TextController {
     textarea.rows = 3
     textarea.placeholder = pending.placeholder ?? 'Add a note…'
     textarea.addEventListener('keydown', (e: KeyboardEvent) => {
-      if (e.key === 'Enter' && !e.shiftKey) {
+      if ((e.metaKey || e.ctrlKey) && (e.key === '1' || e.key === '2' || e.key === '3')) {
+        // Cmd/Ctrl+1/2/3 sets priority; plain 1/2/3 still types into the note.
+        e.preventDefault()
+        this.pendingPriority = Number(e.key) as 1 | 2 | 3
+        this.updatePriorityChips?.()
+      } else if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault()
         this.commitNote(textarea.value)
       } else if (e.key === 'Escape') {
@@ -169,7 +194,9 @@ export class TextController {
     hint.className = 'annotate-note-hint'
     hint.textContent = 'Enter to save · Esc to cancel'
 
-    editor.append(textarea, hint, actions)
+    const priorityRow = this.buildPriorityRow()
+
+    editor.append(textarea, priorityRow, hint, actions)
     this.deps.annotationLayer.appendChild(editor)
 
     this.editorEl = editor
@@ -183,6 +210,55 @@ export class TextController {
   private closeEditor(): void {
     this.editorEl?.remove()
     this.editorEl = null
+    this.pendingPriority = null
+    this.updatePriorityChips = null
+  }
+
+  /**
+   * Compact priority row: three toggle chips (P1/P2/P3). Clicking a chip selects
+   * it; clicking the active chip clears it. Styling is inline because styles.ts
+   * is owned by another agent. Installs updatePriorityChips so the keyboard
+   * shortcut and clicks share one repaint.
+   */
+  private buildPriorityRow(): HTMLElement {
+    const row = document.createElement('div')
+    row.className = 'annotate-note-priority'
+    row.style.cssText = 'display:flex;gap:4px;'
+
+    const chips = {} as Record<1 | 2 | 3, HTMLButtonElement>
+    const update = (): void => {
+      ;([1, 2, 3] as const).forEach((lvl) => {
+        const chip = chips[lvl]
+        const color = PRIORITY_COLORS[lvl]
+        const active = this.pendingPriority === lvl
+        chip.style.background = active ? color : 'transparent'
+        chip.style.color = active ? '#ffffff' : color
+        chip.style.borderColor = color
+        chip.setAttribute('aria-pressed', active ? 'true' : 'false')
+      })
+    }
+
+    ;([1, 2, 3] as const).forEach((lvl) => {
+      const chip = document.createElement('button')
+      chip.type = 'button'
+      chip.className = 'annotate-note-priority-chip'
+      chip.dataset['priority'] = String(lvl)
+      chip.textContent = `P${lvl}`
+      chip.style.cssText =
+        'appearance:none;cursor:pointer;font:inherit;font-size:11px;font-weight:700;' +
+        'line-height:1;padding:3px 8px;border-radius:9px;border:1px solid;'
+      chip.addEventListener('click', () => {
+        // Toggle: clicking the active chip clears the selection.
+        this.pendingPriority = this.pendingPriority === lvl ? null : lvl
+        update()
+      })
+      chips[lvl] = chip
+      row.appendChild(chip)
+    })
+
+    this.updatePriorityChips = update
+    update()
+    return row
   }
 
   /**
@@ -260,6 +336,21 @@ export class TextController {
     badge.className = 'annotate-note-badge'
     badge.textContent = note.id
 
+    // Prioritized notes: tint the box border and show a colored P-chip beside
+    // the N-badge. Inline-styled (styles.ts is owned by another agent).
+    let priorityChip: HTMLElement | null = null
+    if (note.priority) {
+      const color = PRIORITY_COLORS[note.priority]
+      box.style.borderColor = color
+      priorityChip = document.createElement('span')
+      priorityChip.className = 'annotate-note-priority-badge'
+      priorityChip.dataset['priority'] = String(note.priority)
+      priorityChip.textContent = `P${note.priority}`
+      priorityChip.style.cssText =
+        `flex:none;padding:0 5px;height:18px;line-height:18px;border-radius:9px;` +
+        `font-weight:700;font-size:11px;color:#ffffff;background:${color};`
+    }
+
     const body = document.createElement('span')
     body.className = 'annotate-note-text'
     body.textContent = note.text
@@ -281,7 +372,8 @@ export class TextController {
       box.remove()
     })
 
-    box.append(badge, body, del)
+    if (priorityChip) box.append(badge, priorityChip, body, del)
+    else box.append(badge, body, del)
     this.deps.annotationLayer.appendChild(box)
   }
 }

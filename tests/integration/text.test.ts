@@ -178,6 +178,56 @@ describe('TextController', () => {
     expect(layer.querySelector('.annotate-note-editor')).toBeNull()
   })
 
+  it('editor shows three priority chips; selecting one stores it on the note', () => {
+    ctl.beginNote(10, 10)
+    const editor = layer.querySelector('.annotate-note-editor') as HTMLElement
+    const chips = editor.querySelectorAll('.annotate-note-priority-chip')
+    expect(chips).toHaveLength(3)
+    const p2 = editor.querySelector('.annotate-note-priority-chip[data-priority="2"]') as HTMLElement
+    p2.click()
+    expect(p2.getAttribute('aria-pressed')).toBe('true')
+    ctl.commitNote('important thing')
+    expect(notes[0]).toMatchObject({ id: 'N1', text: 'important thing', priority: 2 })
+  })
+
+  it('clicking the active priority chip clears the selection', () => {
+    ctl.beginNote(10, 10)
+    const editor = layer.querySelector('.annotate-note-editor') as HTMLElement
+    const p1 = editor.querySelector('.annotate-note-priority-chip[data-priority="1"]') as HTMLElement
+    p1.click()
+    p1.click() // toggle off
+    ctl.commitNote('no priority')
+    expect(notes[0]!.priority).toBeUndefined()
+  })
+
+  it('unprioritized notes carry no priority key', () => {
+    ctl.beginNote(10, 10)
+    ctl.commitNote('plain')
+    expect(notes[0]).not.toHaveProperty('priority')
+  })
+
+  it('Cmd/Ctrl+3 in the textarea sets priority without typing', () => {
+    ctl.beginNote(10, 10)
+    const editor = layer.querySelector('.annotate-note-editor') as HTMLElement
+    const ta = editor.querySelector('textarea') as HTMLTextAreaElement
+    ta.dispatchEvent(new KeyboardEvent('keydown', { key: '3', metaKey: true, bubbles: true }))
+    const p3 = editor.querySelector('.annotate-note-priority-chip[data-priority="3"]') as HTMLElement
+    expect(p3.getAttribute('aria-pressed')).toBe('true')
+    ctl.commitNote('urgent-ish')
+    expect(notes[0]!.priority).toBe(3)
+  })
+
+  it('renderNote shows a priority chip and tints the box border', () => {
+    notes.push({ id: 'N9', attached_to: null, anchor: { x: 5, y: 5 }, text: 'x', priority: 1 })
+    ctl.renderAll()
+    const box = layer.querySelector('[data-note-id="N9"]') as HTMLElement
+    const chip = box.querySelector('.annotate-note-priority-badge') as HTMLElement
+    expect(chip).not.toBeNull()
+    expect(chip.textContent).toBe('P1')
+    // Border tints to the P1 color (#e5484d).
+    expect(box.style.borderColor).toBe('#e5484d')
+  })
+
   it('opens the editor beside an element-attached note bbox (document coords)', () => {
     Object.defineProperty(window, 'scrollX', { value: 0, configurable: true })
     Object.defineProperty(window, 'scrollY', { value: 0, configurable: true })
