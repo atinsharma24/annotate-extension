@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Acme Contact</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      color: #1a1a2e;
+      background: #fbf5f6;
+    }
+    header.hero {
+      text-align: center;
+      padding: 64px 24px 24px;
+    }
+    header.hero h1.hero-title { font-size: 40px; margin: 0 0 12px; }
+    header.hero p { font-size: 18px; color: #7a5560; margin: 0; }
+    main.contact {
+      max-width: 480px;
+      margin: 0 auto;
+      padding: 24px 24px 72px;
+    }
+    form.contact-form {
+      background: #ffffff;
+      border: 1px solid #f0d8de;
+      border-radius: 16px;
+      padding: 28px;
+      box-shadow: 0 8px 24px rgba(60, 20, 30, 0.06);
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    label { font-size: 14px; font-weight: 600; color: #3a4256; }
+    input, textarea {
+      font: inherit;
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid #e6d0d6;
+      border-radius: 8px;
+    }
+    textarea { min-height: 120px; resize: vertical; }
+    button.submit-btn {
+      font: inherit;
+      cursor: pointer;
+      border: none;
+      border-radius: 10px;
+      padding: 12px 18px;
+      font-weight: 600;
+      background: #f04463;
+      color: #fff;
+    }
+    .band {
+      min-height: 480px;
+      padding: 72px 24px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 16px;
+      background: #f6eef1;
+    }
+    footer { padding: 48px 24px; text-align: center; color: #99787f; }
+  </style>
+</head>
+<body>
+  <header class="hero">
+    <h1 class="hero-title">Get in touch</h1>
+    <p>Tell us what you need and our team will get back within one business day.</p>
+  </header>
+
+  <main class="contact">
+    <form class="contact-form">
+      <div>
+        <label for="name">Name</label>
+        <input id="name" type="text" placeholder="Jane Doe" />
+      </div>
+      <div>
+        <label for="email">Work email</label>
+        <input id="email" type="email" placeholder="jane@acme.com" />
+      </div>
+      <div>
+        <label for="message">Message</label>
+        <textarea id="message" placeholder="How can we help?"></textarea>
+      </div>
+      <button class="submit-btn" data-testid="submit">Send message</button>
+    </form>
+  </main>
+
+  <section class="band">
+    <h2>We usually reply fast</h2>
+    <p>Most conversations start within a few hours during business days.</p>
+  </section>
+
+  <footer>© 2026 Acme, Inc. All rights reserved.</footer>
+</body>
+</html>

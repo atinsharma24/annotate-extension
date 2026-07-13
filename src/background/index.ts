@@ -369,6 +369,20 @@ if (__E2E__) {
     })
   }
 
+  // Re-inject ONLY the MAIN-world bridge (window.__annotateTestApi) without
+  // touching the session. A real navigation (page.goto) tears down the MAIN
+  // world, so the bridge injected by startSessionForTab is gone even though the
+  // background's tabs.onUpdated listener has already re-injected the isolated-
+  // world content script. The E2E spec calls this after polling for the overlay
+  // to reappear on the new page. Production never uses it (dead-code-eliminated).
+  const installBridgeForTab = async (tabId: number): Promise<void> => {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      world: 'MAIN',
+      func: mainWorldBridge,
+    })
+  }
+
   const captureForTab = async (tabId: number): Promise<void> => {
     const session = await loadSession()
     if (!session) throw new Error('No active session')
@@ -391,6 +405,7 @@ if (__E2E__) {
 
   Object.assign(globalThis as Record<string, unknown>, {
     startSessionForTab,
+    installBridgeForTab,
     captureForTab,
     publishDryRun,
   })
