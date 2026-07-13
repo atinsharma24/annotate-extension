@@ -14,6 +14,7 @@ type TestApi = {
     pinBySelector(sel: string): Promise<boolean>
     addFloatingNote(vx: number, vy: number, text: string): Promise<boolean>
     addElementNote(pinId: string, text: string): Promise<boolean>
+    drawRect(x1: number, y1: number, x2: number, y2: number): Promise<boolean>
     getToolbarVisible(): Promise<boolean>
     flush(): Promise<void>
   }
@@ -73,6 +74,13 @@ test('annotate → capture → publish produces a valid, re-resolvable bundle (K
     // Same-class list item → nth-child structural fallback.
     expect(await page.evaluate(() => (window as unknown as TestApi).__annotateTestApi.pinBySelector('.plan-feature:nth-of-type(2)'))).toBe(true)
 
+    // Draw a shape (v1.1 shapes-first): a rect near the top of the page.
+    expect(
+      await page.evaluate(() =>
+        (window as unknown as TestApi).__annotateTestApi.drawRect(40, 40, 180, 120),
+      ),
+    ).toBe(true)
+
     // Scroll down and pin something below the fold.
     await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
     await page.waitForTimeout(150)
@@ -105,12 +113,21 @@ test('annotate → capture → publish produces a valid, re-resolvable bundle (K
 
     const ann = JSON.parse(strFromU8(files['annotations.json']!)) as {
       schema_version: string
-      pages: { elements: { selector: string; text_excerpt: string }[] }[]
+      pages: {
+        elements: { selector: string; text_excerpt: string }[]
+        drawings: { type: string; points: [number, number][] }[]
+      }[]
     }
-    expect(ann.schema_version).toBe('1.0')
+    expect(ann.schema_version).toBe('1.1')
 
     const allElements = ann.pages.flatMap((p) => p.elements)
     expect(allElements.length).toBeGreaterThanOrEqual(5)
+
+    // v1.1: the rect we drew exports as a 2-point 'rect' drawing.
+    const allDrawings = ann.pages.flatMap((p) => p.drawings)
+    const rect = allDrawings.find((d) => d.type === 'rect')
+    expect(rect, 'exported bundle should contain a rect drawing').toBeTruthy()
+    expect(rect!.points).toHaveLength(2)
 
     // --- KR1: every exported selector re-resolves to exactly one node --------
     for (const p of ann.pages) {

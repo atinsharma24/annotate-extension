@@ -355,6 +355,8 @@ if (__E2E__) {
       addFloatingNote: (vx: number, vy: number, text: string) =>
         call('addFloatingNote', [vx, vy, text]),
       addElementNote: (pinId: string, text: string) => call('addElementNote', [pinId, text]),
+      drawRect: (x1: number, y1: number, x2: number, y2: number) =>
+        call('drawRect', [x1, y1, x2, y2]),
       getToolbarVisible: () => call('getToolbarVisible', []),
       flush: () => call('flush', []),
     }

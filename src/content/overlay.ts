@@ -6,9 +6,8 @@ import { OVERLAY_CSS } from './styles'
 
 export type { Mode }
 
-// TODO(v1.1 integration): import DrawTool from '../shared/types' once the drawing
-// engine agent lands it there; keep this local union until the import resolves.
-export type DrawTool = 'rect' | 'ellipse' | 'arrow' | 'highlight' | 'pen'
+import type { DrawTool } from '../shared/types'
+export type { DrawTool }
 
 export interface Overlay {
   mode: Mode

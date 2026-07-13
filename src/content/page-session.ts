@@ -67,6 +67,38 @@ export class PageSession {
     this.markDirty()
   }
 
+  /**
+   * Remove an annotation from ANY page in the session by id (works for the
+   * current page too). Used by the session review panel, whose deletes may
+   * target pages the user isn't currently on.
+   */
+  removeFromPage(pageId: string, kind: 'elements' | 'drawings' | 'notes', id: string): void {
+    const page = this.session.pages.find((p) => p.page_id === pageId)
+    if (!page) return
+    if (kind === 'elements') page.elements = page.elements.filter((e) => e.id !== id)
+    else if (kind === 'drawings') page.drawings = page.drawings.filter((d) => d.id !== id)
+    else page.notes = page.notes.filter((n) => n.id !== id)
+    this.markDirty()
+  }
+
+  /** Edit a note's text on ANY page in the session (data-only; safe off-page). */
+  editNoteInPage(pageId: string, id: string, text: string): void {
+    const page = this.session.pages.find((p) => p.page_id === pageId)
+    if (!page) return
+    const note = page.notes.find((n) => n.id === id)
+    if (!note) return
+    note.text = text
+    this.markDirty()
+  }
+
+  /** Replace a drawing (matched by id) in the CURRENT page — e.g. after a
+   *  drag-move commits new points via the DrawController. */
+  updateDrawing(d: Drawing): void {
+    const i = this.page.drawings.findIndex((x) => x.id === d.id)
+    if (i >= 0) this.page.drawings[i] = d
+    this.markDirty()
+  }
+
   /** Next session-scoped id for a kind (E/D/N), stable across rehydration. */
   nextId(kind: 'E' | 'D' | 'N'): string {
     return nextId(this.session, kind)

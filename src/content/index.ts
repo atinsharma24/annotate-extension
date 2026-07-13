@@ -5,13 +5,14 @@
 //
 // Not unit-tested (assembly only); structural correctness is enforced by
 // typecheck + build, real-browser behavior by the E2E task.
-import type { BBox, MsgResponse } from '../shared/types'
+import type { BBox, MsgResponse, DrawTool } from '../shared/types'
 import { isInViewport } from '../shared/coords'
 import { mountOverlay, type Mode } from './overlay'
 import { PageSession } from './page-session'
 import { DrawController } from './modes/draw'
 import { SelectController } from './modes/select'
 import { TextController } from './modes/text'
+import { createPanel, type Panel, type JumpKind } from './panel'
 
 // Double-injection guard: the background may re-inject on navigation.
 if ((window as unknown as { __annotateInjected?: boolean }).__annotateInjected) {
@@ -36,12 +37,18 @@ async function main(): Promise<void> {
 
   // --- status counter ------------------------------------------------------
   let statusTimer: ReturnType<typeof setTimeout> | null = null
+  // Session review panel — lazily created on the first annotate:panel event.
+  let panel: Panel | null = null
 
   function statusEl(): HTMLElement | null {
     return overlay.toolbarEl.querySelector('.annotate-status')
   }
 
   function updateStatus(): void {
+    // These stay fresh even mid-flashStatus so the dot count / open panel never
+    // drift from the session.
+    overlay.setDotLabel(`${ps.session.pages.length}p`)
+    if (panel && panel.isOpen) panel.refresh()
     const el = statusEl()
     if (!el || statusTimer) return
     const pins = ps.page.elements.length
@@ -73,6 +80,7 @@ async function main(): Promise<void> {
   // Draw canvas: fixed, viewport-sized × dpr, always visible (so strokes show
   // in every mode) but only pointer-interactive in draw mode.
   const canvas = document.createElement('canvas')
+  canvas.className = 'annotate-cursor-draw'
   Object.assign(canvas.style, {
     position: 'fixed',
     inset: '0',
@@ -84,6 +92,7 @@ async function main(): Promise<void> {
   // Select surface: transparent full-viewport hit target. Below the pin badges
   // (z 2147483643) so badge clicks still unpin; above the page.
   const selectSurface = document.createElement('div')
+  selectSurface.className = 'annotate-cursor-select'
   Object.assign(selectSurface.style, {
     position: 'fixed',
     inset: '0',
@@ -96,6 +105,7 @@ async function main(): Promise<void> {
   // Text surface: transparent full-viewport hit target; above badges so a click
   // anywhere begins a note (findPinnedAt decides element vs floating).
   const textSurface = document.createElement('div')
+  textSurface.className = 'annotate-cursor-text'
   Object.assign(textSurface.style, {
     position: 'fixed',
     inset: '0',
@@ -116,6 +126,14 @@ async function main(): Promise<void> {
       const d = ps.undoDrawing()
       updateStatus()
       return d
+    },
+    updateDrawing: (d) => {
+      ps.updateDrawing(d)
+      updateStatus()
+    },
+    removeDrawing: (id) => {
+      ps.removeFromPage(ps.page.page_id, 'drawings', id)
+      updateStatus()
     },
     nextId: () => ps.nextId('D'),
     canvas,
@@ -191,6 +209,175 @@ async function main(): Promise<void> {
     if (editor) editor.style.zIndex = '2147483646'
   }
   textSurface.addEventListener('click', onTextSurfaceClick)
+
+  // --- selection × (delete affordance for a selected drawing) --------------
+  // Lives in the annotation layer at DOCUMENT coords so it scrolls glued to the
+  // shape. pointer-events:auto + a z above the canvas so its click lands on it,
+  // not the draw surface. Hidden on capture by clearing the selection (see the
+  // HIDE_CHROME handler below) since the annotation layer itself is NOT hidden.
+  const selDelBtn = document.createElement('button')
+  selDelBtn.type = 'button'
+  selDelBtn.textContent = '×'
+  selDelBtn.setAttribute('aria-label', 'Delete selection')
+  Object.assign(selDelBtn.style, {
+    position: 'absolute',
+    display: 'none',
+    width: '22px',
+    height: '22px',
+    padding: '0',
+    borderRadius: '50%',
+    border: 'none',
+    background: '#1a73e8',
+    color: '#fff',
+    font: "16px/22px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+    textAlign: 'center',
+    cursor: 'pointer',
+    pointerEvents: 'auto',
+    zIndex: '2147483646',
+    boxShadow: '0 1px 4px rgba(0, 0, 0, 0.4)',
+  })
+  layer.appendChild(selDelBtn)
+
+  const onSelDelClick = (e: MouseEvent): void => {
+    e.stopPropagation()
+    drawController.deleteSelected()
+    updateStatus()
+  }
+  selDelBtn.addEventListener('click', onSelDelClick)
+
+  drawController.onSelectionChange((id, bbox) => {
+    if (!id || !bbox) {
+      selDelBtn.style.display = 'none'
+      return
+    }
+    selDelBtn.style.display = 'block'
+    selDelBtn.style.left = `${bbox.x + bbox.w - 4}px`
+    selDelBtn.style.top = `${bbox.y - 18}px`
+  })
+
+  // Delete/Backspace deletes the selected shape — only in draw mode, and never
+  // while typing in a text field (page inputs OR the shadow-DOM note/panel
+  // editors, which retarget to the host at window scope).
+  const onKeyDown = (e: KeyboardEvent): void => {
+    if (e.key !== 'Delete' && e.key !== 'Backspace') return
+    if (overlay.mode !== 'draw' || !drawController.selectedId) return
+    const lt = e.target as HTMLElement | null
+    if (lt && (lt.tagName === 'TEXTAREA' || lt.tagName === 'INPUT' || lt.isContentEditable)) return
+    const st = overlay.shadow.activeElement as HTMLElement | null
+    if (st && (st.tagName === 'TEXTAREA' || st.tagName === 'INPUT')) return
+    e.preventDefault()
+    drawController.deleteSelected()
+    updateStatus()
+  }
+  window.addEventListener('keydown', onKeyDown, true)
+
+  // --- session review panel (lazy) + jump-to highlight ---------------------
+  function flashHighlight(bbox: BBox): void {
+    const flash = document.createElement('div')
+    Object.assign(flash.style, {
+      position: 'absolute',
+      left: `${bbox.x - 4}px`,
+      top: `${bbox.y - 4}px`,
+      width: `${bbox.w + 8}px`,
+      height: `${bbox.h + 8}px`,
+      border: '2px solid #4463f0',
+      borderRadius: '6px',
+      boxShadow: '0 0 0 4px rgba(68, 99, 240, 0.25)',
+      pointerEvents: 'none',
+      zIndex: '2147483645',
+    })
+    layer.appendChild(flash)
+    setTimeout(() => flash.remove(), 1200)
+  }
+
+  function panelJumpTo(kind: JumpKind, pageId: string, id: string): void {
+    // Jump only makes sense for the current page (others aren't rendered here).
+    if (pageId !== ps.page.page_id) return
+    let bbox: BBox | null = null
+    if (kind === 'element') {
+      bbox = ps.page.elements.find((el) => el.id === id)?.bbox_document ?? null
+    } else if (kind === 'note') {
+      const n = ps.page.notes.find((note) => note.id === id)
+      if (n?.anchor) bbox = { x: n.anchor.x, y: n.anchor.y, w: 0, h: 0 }
+      else if (n?.attached_to)
+        bbox = ps.page.elements.find((el) => el.id === n.attached_to)?.bbox_document ?? null
+    } else {
+      const d = ps.page.drawings.find((dr) => dr.id === id)
+      if (d) bbox = pointsBBox(d.points)
+    }
+    if (!bbox) return
+    window.scrollTo({ top: Math.max(0, bbox.y - 120), behavior: 'smooth' })
+    flashHighlight(bbox)
+  }
+
+  function afterPanelDelete(pageId: string, kind: 'elements' | 'drawings' | 'notes'): void {
+    if (pageId === ps.page.page_id) {
+      if (kind === 'elements') selectController.renderAll()
+      else if (kind === 'drawings') drawController.renderAll()
+      else textController.renderAll()
+    }
+    updateStatus() // also refreshes the panel
+  }
+
+  const onPanel = (): void => {
+    if (!panel) {
+      panel = createPanel({
+        getSession: () => ps.session,
+        getCurrentPageId: () => ps.page.page_id,
+        onDeleteElement: (pageId, id) => {
+          ps.removeFromPage(pageId, 'elements', id)
+          afterPanelDelete(pageId, 'elements')
+        },
+        onDeleteDrawing: (pageId, id) => {
+          ps.removeFromPage(pageId, 'drawings', id)
+          afterPanelDelete(pageId, 'drawings')
+        },
+        onDeleteNote: (pageId, id) => {
+          ps.removeFromPage(pageId, 'notes', id)
+          afterPanelDelete(pageId, 'notes')
+        },
+        onEditNote: (pageId, id, text) => {
+          ps.editNoteInPage(pageId, id, text)
+          if (pageId === ps.page.page_id) textController.renderAll()
+          updateStatus()
+          panel?.refresh()
+        },
+        onJumpTo: (kind, pageId, id) => panelJumpTo(kind, pageId, id),
+      })
+      overlay.chromeLayerEl.appendChild(panel.el)
+      panel.refresh()
+      panel.open()
+    } else {
+      panel.toggle()
+    }
+  }
+  overlay.hostEl.addEventListener('annotate:panel', onPanel)
+
+  // --- shape tool + minimize/restore ---------------------------------------
+  const onTool = (e: Event): void => {
+    const tool = (e as CustomEvent<{ tool?: DrawTool }>).detail?.tool
+    if (tool) drawController.setTool(tool)
+  }
+  overlay.hostEl.addEventListener('annotate:tool', onTool)
+
+  const onMinimize = (): void => {
+    overlay.setMinimized(true)
+    void persistMinimized(true)
+  }
+  const onRestore = (): void => {
+    void persistMinimized(false)
+    updateStatus()
+  }
+  overlay.hostEl.addEventListener('annotate:minimize', onMinimize)
+  overlay.hostEl.addEventListener('annotate:restore', onRestore)
+
+  async function persistMinimized(v: boolean): Promise<void> {
+    try {
+      await chrome.storage.session.set({ toolbar_min: v })
+    } catch {
+      // storage.session may be unavailable; minimize still works in-page.
+    }
+  }
 
   // --- layout sizing -------------------------------------------------------
   function sizeCanvas(): void {
@@ -450,6 +637,9 @@ async function main(): Promise<void> {
     if (kind === 'HIDE_CHROME') {
       overlay.hideChrome()
       selectController.clearHover()
+      // The selection × lives in the (un-hidden) annotation layer, so clear the
+      // selection to keep it out of the capture. The panel is chrome → hidden.
+      drawController.select(null)
       sendResponse({ ok: true })
     } else if (kind === 'SHOW_CHROME') {
       overlay.showChrome()
@@ -474,6 +664,12 @@ async function main(): Promise<void> {
     overlay.hostEl.removeEventListener('annotate:discard', onDiscard)
     canvas.removeEventListener('pointerdown', onCanvasPointerDown, true)
     textSurface.removeEventListener('click', onTextSurfaceClick)
+    selDelBtn.removeEventListener('click', onSelDelClick)
+    window.removeEventListener('keydown', onKeyDown, true)
+    overlay.hostEl.removeEventListener('annotate:panel', onPanel)
+    overlay.hostEl.removeEventListener('annotate:tool', onTool)
+    overlay.hostEl.removeEventListener('annotate:minimize', onMinimize)
+    overlay.hostEl.removeEventListener('annotate:restore', onRestore)
     chrome.runtime.onMessage.removeListener(messageHandler)
     if (statusTimer) {
       clearTimeout(statusTimer)
@@ -490,11 +686,36 @@ async function main(): Promise<void> {
   rerenderAll()
   updateStatus()
 
+  // Restore the minimized chrome state (survives navigation via storage.session,
+  // not a browser restart).
+  try {
+    const { toolbar_min } = await chrome.storage.session.get('toolbar_min')
+    if (toolbar_min) overlay.setMinimized(true)
+  } catch {
+    // storage.session unavailable — start expanded.
+  }
+
+  // Resume toast: a multi-page session means we've been navigating and came back.
+  if (ps.session.pages.length > 1) {
+    overlay.toast(`Session resumed — page ${ps.session.pages.length}`)
+  }
+
+  // First-run hint: show once per install, tracked by a storage.local flag.
+  try {
+    const { hint_shown } = await chrome.storage.local.get('hint_shown')
+    if (!hint_shown) {
+      overlay.showHint()
+      await chrome.storage.local.set({ hint_shown: true })
+    }
+  } catch {
+    // storage.local unavailable — skip the hint rather than block boot.
+  }
+
   // --- E2E test hooks ------------------------------------------------------
   // Stripped from production builds (`__E2E__` inlines to `false`). Drives the
   // real controllers; bridged into the page's MAIN world so Playwright's
   // page.evaluate can reach it (content scripts run in an isolated world).
-  if (__E2E__) installTestApi(selectController, textController, overlay, ps)
+  if (__E2E__) installTestApi(selectController, textController, drawController, overlay, ps)
 }
 
 /**
@@ -508,10 +729,20 @@ async function main(): Promise<void> {
 function installTestApi(
   selectController: SelectController,
   textController: TextController,
+  drawController: DrawController,
   overlay: ReturnType<typeof mountOverlay>,
   ps: PageSession,
 ): void {
   const impl: Record<string, (...args: never[]) => unknown> = {
+    // Drive the real DrawController: select the rect tool and synthesize a
+    // down→move→up gesture in viewport coords (scroll 0 in tests → doc coords).
+    drawRect: ((x1: number, y1: number, x2: number, y2: number): boolean => {
+      drawController.setTool('rect')
+      drawController.pointerDown(x1, y1)
+      drawController.pointerMove(x2, y2)
+      drawController.pointerUp()
+      return true
+    }) as (...args: never[]) => unknown,
     pinBySelector: ((sel: string): boolean => {
       const el = document.querySelector(sel)
       if (!el) return false
