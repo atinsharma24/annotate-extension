@@ -17,6 +17,12 @@ export interface PanelDeps {
   onDeleteNote(pageId: string, id: string): void
   onEditNote(pageId: string, id: string, text: string): void
   onJumpTo(kind: JumpKind, pageId: string, id: string): void
+  /**
+   * Optional: re-capture the CURRENT page's screenshot. When present, the
+   * current page section shows a "📸 Re-snapshot this page" action wired to the
+   * silent capture path. Absent in headless/unit contexts.
+   */
+  onResnapshot?(pageId: string): void
 }
 
 export interface Panel {
@@ -213,6 +219,20 @@ export function createPanel(deps: PanelDeps): Panel {
       badge.textContent = '○ not snapshotted'
     }
     head.appendChild(badge)
+
+    // Re-snapshot action — current page only, and only when the caller wired it.
+    if (isCurrent && deps.onResnapshot) {
+      const resnap = document.createElement('button')
+      resnap.type = 'button'
+      resnap.className = 'annotate-panel-resnap'
+      resnap.textContent = '📸 Re-snapshot this page'
+      resnap.addEventListener('click', (e) => {
+        e.stopPropagation()
+        deps.onResnapshot!(page.page_id)
+      })
+      head.appendChild(resnap)
+    }
+
     sec.appendChild(head)
 
     const list = document.createElement('div')
@@ -398,6 +418,24 @@ const PANEL_CSS = `
   margin-top: 4px;
   font-size: 11px;
   color: #6b6b73;
+}
+.annotate-panel-resnap {
+  appearance: none;
+  margin-top: 8px;
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: #d5d5db;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.annotate-panel-resnap:hover {
+  background: rgba(68, 99, 240, 0.22);
+  color: #ffffff;
 }
 .annotate-panel-list {
   display: flex;

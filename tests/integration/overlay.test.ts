@@ -95,7 +95,6 @@ describe('overlay extras (toolbar, events, color, subscriptions)', () => {
 
   it.each([
     ['annotate:undo'],
-    ['annotate:capture'],
     ['annotate:publish'],
     ['annotate:discard'],
   ])('%s button dispatches a CustomEvent on the host element', (eventName) => {
@@ -136,11 +135,24 @@ describe('overlay v1.1 chrome (tooltips, tools, minimize, toast, hint)', () => {
     }
   })
 
-  it('capture button is 📸 with tip "Snapshot this page"', () => {
-    const cap = overlay.toolbarEl.querySelector<HTMLButtonElement>('button[data-action="annotate:capture"]')
-    expect(cap).toBeTruthy()
-    expect(cap!.textContent).toBe('📸')
-    expect(cap!.getAttribute('data-tip')).toBe('Snapshot this page')
+  it('has no snapshot button (auto-snapshot owns capture; panel re-snapshots)', () => {
+    const cap = overlay.toolbarEl.querySelector('button[data-action="annotate:capture"]')
+    expect(cap).toBeNull()
+  })
+
+  it('publish button is 📤 with tip "Export feedback (all pages)"', () => {
+    const pub = overlay.toolbarEl.querySelector<HTMLButtonElement>('button[data-action="annotate:publish"]')
+    expect(pub).toBeTruthy()
+    expect(pub!.textContent).toBe('📤')
+    expect(pub!.getAttribute('data-tip')).toBe('Export feedback (all pages)')
+  })
+
+  it('places a divider before the terminal (publish / discard) group', () => {
+    // The terminal group is isolated behind a divider so a stray click can't
+    // fire publish/discard. Assert a separator sits immediately before publish.
+    const pub = overlay.toolbarEl.querySelector<HTMLButtonElement>('button[data-action="annotate:publish"]')
+    expect(pub).toBeTruthy()
+    expect(pub!.previousElementSibling?.classList.contains('annotate-sep')).toBe(true)
   })
 
   it('defaults tool to rect', () => {

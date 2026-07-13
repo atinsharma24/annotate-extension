@@ -6,7 +6,6 @@
 // Not unit-tested (assembly only); structural correctness is enforced by
 // typecheck + build, real-browser behavior by the E2E task.
 import type { BBox, MsgResponse, DrawTool } from '../shared/types'
-import { isInViewport } from '../shared/coords'
 import { mountOverlay, type Mode } from './overlay'
 import { PageSession } from './page-session'
 import { DrawController } from './modes/draw'
@@ -184,6 +183,10 @@ async function main(): Promise<void> {
     addPinned: (e) => {
       ps.addPinned(e)
       onAnnotationMutation()
+      // Pin→note cadence: addPinned only fires on FRESH pins, so open a note
+      // editor attached to the new pin. Esc or an empty commit skips it and the
+      // pin stays (textController.beginNoteFor handles both).
+      textController.beginNoteFor(e.id)
     },
     removePinned: (id) => {
       ps.removePinned(id)
@@ -401,6 +404,7 @@ async function main(): Promise<void> {
           panel?.refresh()
         },
         onJumpTo: (kind, pageId, id) => panelJumpTo(kind, pageId, id),
+        onResnapshot: () => resnapshotPage(),
       })
       overlay.chromeLayerEl.appendChild(panel.el)
       panel.refresh()
@@ -488,16 +492,11 @@ async function main(): Promise<void> {
     drawController.undo()
   }
 
-  const onCapture = (): void => {
+  // Silent re-snapshot of the CURRENT page (panel action). No out-of-viewport
+  // confirm — auto-snapshot owns the "forgot to capture" foot-gun now; this is a
+  // deliberate refresh of a stale screenshot. Flashes a lightweight confirmation.
+  function resnapshotPage(): void {
     void (async () => {
-      const notVisible = countOutOfViewport()
-      if (notVisible > 0) {
-        const ok = await confirmOnToolbar(
-          `${notVisible} annotation${notVisible === 1 ? '' : 's'} not visible`,
-          'Capture anyway',
-        )
-        if (!ok) return
-      }
       await ps.flush()
       try {
         const res = (await chrome.runtime.sendMessage({
@@ -505,20 +504,26 @@ async function main(): Promise<void> {
           pageId: ps.page.page_id,
         })) as MsgResponse | undefined
         if (res && res.ok === false) {
-          flashStatus(`Capture failed: ${res.error}`)
+          flashStatus(`Snapshot failed: ${res.error}`)
           return
         }
-        const pageNum = ps.session.pages.indexOf(ps.page) + 1
-        flashStatus(`Page ${pageNum} captured ✓`)
+        flashStatus('re-snapshotted ✓')
+        // Refresh the panel so the current page's "✓ captured" marker updates.
+        if (panel && panel.isOpen) panel.refresh()
       } catch (err) {
-        flashStatus('Capture failed')
-        console.warn('[annotate] capture error', err)
+        flashStatus('Snapshot failed')
+        console.warn('[annotate] re-snapshot error', err)
       }
     })()
   }
 
   const onPublish = (): void => {
     void (async () => {
+      // Two-step inline confirm — publish exports EVERY page and ends the
+      // session, so guard the mis-click (dogfood round 3).
+      const n = ps.session.pages.length
+      const ok = await confirmOnToolbar(`Export ${n} page${n === 1 ? '' : 's'}?`, 'Export')
+      if (!ok) return
       // Finalize: cancel any pending auto-capture and take one fresh silent
       // snapshot so the newest annotation state ships (ignore failure).
       autoCapture.cancel()
@@ -560,27 +565,8 @@ async function main(): Promise<void> {
   }
 
   overlay.hostEl.addEventListener('annotate:undo', onUndo)
-  overlay.hostEl.addEventListener('annotate:capture', onCapture)
   overlay.hostEl.addEventListener('annotate:publish', onPublish)
   overlay.hostEl.addEventListener('annotate:discard', onDiscard)
-
-  // --- pre-capture visibility check ----------------------------------------
-  function countOutOfViewport(): number {
-    const scroll = { x: window.scrollX, y: window.scrollY }
-    const vp = { width: window.innerWidth, height: window.innerHeight }
-    let n = 0
-    for (const d of ps.page.drawings) {
-      if (!isInViewport(pointsBBox(d.points), scroll, vp)) n++
-    }
-    for (const note of ps.page.notes) {
-      if (note.anchor && !isInViewport(
-        { x: note.anchor.x, y: note.anchor.y, w: 0, h: 0 }, scroll, vp)) n++
-    }
-    for (const el of ps.page.elements) {
-      if (!isInViewport(el.bbox_document, scroll, vp)) n++
-    }
-    return n
-  }
 
   // --- inline confirm on the toolbar ---------------------------------------
   function confirmOnToolbar(message: string, confirmLabel: string): Promise<boolean> {
@@ -739,7 +725,6 @@ async function main(): Promise<void> {
     document.removeEventListener('visibilitychange', onVisibility)
     window.removeEventListener('resize', onResize)
     overlay.hostEl.removeEventListener('annotate:undo', onUndo)
-    overlay.hostEl.removeEventListener('annotate:capture', onCapture)
     overlay.hostEl.removeEventListener('annotate:publish', onPublish)
     overlay.hostEl.removeEventListener('annotate:discard', onDiscard)
     canvas.removeEventListener('pointerdown', onCanvasPointerDown, true)

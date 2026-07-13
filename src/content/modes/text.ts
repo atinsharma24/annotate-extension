@@ -32,6 +32,7 @@ const EDITOR_H = 140
 interface PendingNote {
   attachedTo: string | null
   anchor: Point | null // document coords; null for element-attached notes
+  placeholder?: string // editor placeholder override (pin→note cadence)
 }
 
 /**
@@ -56,6 +57,23 @@ export class TextController {
       ? null
       : viewportToDoc({ x: vx, y: vy }, { x: window.scrollX ?? 0, y: window.scrollY ?? 0 })
     this.pending = { attachedTo, anchor }
+    this.openEditor()
+  }
+
+  /**
+   * Pin→note cadence: open a note editor pre-attached to a just-created pin.
+   * Unlike beginNote (which hit-tests a click point), this attaches directly to
+   * the given element id and places the editor beside its bbox via
+   * getElementBbox. Same commit/cancel semantics — Esc or an empty commit skips,
+   * leaving the pin in place.
+   */
+  beginNoteFor(elementId: string): void {
+    if (this.pending) this.cancelNote()
+    this.pending = {
+      attachedTo: elementId,
+      anchor: null,
+      placeholder: 'Describe the issue… (Esc to skip)',
+    }
     this.openEditor()
   }
 
@@ -119,7 +137,7 @@ export class TextController {
     const textarea = document.createElement('textarea')
     textarea.className = 'annotate-note-input'
     textarea.rows = 3
-    textarea.placeholder = 'Add a note…'
+    textarea.placeholder = pending.placeholder ?? 'Add a note…'
     textarea.addEventListener('keydown', (e: KeyboardEvent) => {
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault()

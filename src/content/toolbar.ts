@@ -31,13 +31,18 @@ const TOOLS: ReadonlyArray<{ tool: DrawTool; label: string; tip: string }> = [
   { tool: 'pen', label: '✏', tip: 'Pen' },
 ]
 
+// Utility actions rendered before the terminal divider.
 const ACTIONS: ReadonlyArray<{ event: string; label: string; tip: string }> = [
   { event: 'annotate:undo', label: '↩', tip: 'Undo' },
-  { event: 'annotate:capture', label: '📸', tip: 'Snapshot this page' },
-  { event: 'annotate:publish', label: '⬆', tip: 'Publish session' },
-  { event: 'annotate:discard', label: '🗑', tip: 'Discard session' },
   { event: 'annotate:panel', label: '☰', tip: 'Review session' },
   { event: 'annotate:minimize', label: '–', tip: 'Minimize — session keeps running' },
+]
+
+// Terminal actions (end / export the session). Isolated behind a divider so a
+// stray click can't fire publish/discard while reaching for a tool.
+const TERMINAL_ACTIONS: ReadonlyArray<{ event: string; label: string; tip: string }> = [
+  { event: 'annotate:publish', label: '📤', tip: 'Export feedback (all pages)' },
+  { event: 'annotate:discard', label: '🗑', tip: 'Discard session' },
 ]
 
 export function buildToolbar(overlay: Overlay): HTMLElement {
@@ -95,7 +100,7 @@ export function buildToolbar(overlay: Overlay): HTMLElement {
   bar.appendChild(separator())
 
   // Action buttons — dispatch CustomEvents on the host element
-  for (const { event, label, tip } of ACTIONS) {
+  const addAction = ({ event, label, tip }: { event: string; label: string; tip: string }): void => {
     const btn = makeButton(label, tip)
     btn.dataset['action'] = event
     btn.addEventListener('click', () => {
@@ -103,6 +108,11 @@ export function buildToolbar(overlay: Overlay): HTMLElement {
     })
     bar.appendChild(btn)
   }
+  for (const action of ACTIONS) addAction(action)
+
+  // Divider then the isolated terminal (publish / discard) group.
+  bar.appendChild(separator())
+  for (const action of TERMINAL_ACTIONS) addAction(action)
 
   // Status / annotation counter — later tasks update `.annotate-status`
   const status = document.createElement('span')

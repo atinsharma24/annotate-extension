@@ -141,6 +141,43 @@ describe('TextController', () => {
     expect(editor!.style.top).toBe('160px')
   })
 
+  it('beginNoteFor attaches to the element and opens the editor beside its bbox', () => {
+    Object.defineProperty(window, 'scrollX', { value: 0, configurable: true })
+    Object.defineProperty(window, 'scrollY', { value: 0, configurable: true })
+    Object.defineProperty(window, 'innerWidth', { value: 2000, configurable: true })
+    Object.defineProperty(window, 'innerHeight', { value: 2000, configurable: true })
+    const layer2 = document.createElement('div')
+    ctl = new TextController({
+      getNotes: () => notes,
+      addNote: (n) => notes.push(n),
+      nextId: () => 'N1',
+      findPinnedAt: () => null, // no click hit-test — attaches directly by id
+      annotationLayer: layer2,
+      getElementBbox: (id) => (id === 'E5' ? { x: 200, y: 120, w: 40, h: 30 } : null),
+    })
+    ctl.beginNoteFor('E5')
+    const editor = layer2.querySelector('.annotate-note-editor') as HTMLElement | null
+    expect(editor).not.toBeNull()
+    expect(editor!.style.position).toBe('absolute')
+    // left = bbox.x + bbox.w + 8 = 248; top = bbox.y = 120
+    expect(editor!.style.left).toBe('248px')
+    expect(editor!.style.top).toBe('120px')
+    // Placeholder for the pin→note cadence.
+    const ta = editor!.querySelector('textarea') as HTMLTextAreaElement
+    expect(ta.placeholder).toContain('Esc to skip')
+    // Committing attaches the note to the right element id.
+    ctl.commitNote('needs alignment')
+    expect(notes[0]).toMatchObject({ id: 'N1', attached_to: 'E5', text: 'needs alignment' })
+    expect(notes[0]!.anchor).toBeUndefined()
+  })
+
+  it('beginNoteFor: empty commit skips without creating a note (pin stays)', () => {
+    ctl.beginNoteFor('E9')
+    ctl.commitNote('   ')
+    expect(notes).toHaveLength(0)
+    expect(layer.querySelector('.annotate-note-editor')).toBeNull()
+  })
+
   it('opens the editor beside an element-attached note bbox (document coords)', () => {
     Object.defineProperty(window, 'scrollX', { value: 0, configurable: true })
     Object.defineProperty(window, 'scrollY', { value: 0, configurable: true })

@@ -246,6 +246,29 @@ describe('createPanel', () => {
     expect(panel.el.textContent).toContain('No annotations yet')
   })
 
+  it('shows the re-snapshot action only on the current page and calls onResnapshot', () => {
+    const deps = { ...mkDeps(session, 'page-02'), onResnapshot: vi.fn() }
+    const panel = createPanel(deps)
+    panel.refresh()
+    const p1 = panel.el.querySelector('[data-page-id="page-01"]')!
+    const p2 = panel.el.querySelector('[data-page-id="page-02"]')!
+    // Non-current page has no re-snapshot action.
+    expect(p1.querySelector('.annotate-panel-resnap')).toBeNull()
+    // Current page has it.
+    const resnap = p2.querySelector('.annotate-panel-resnap') as HTMLElement
+    expect(resnap).not.toBeNull()
+    expect(resnap.textContent).toContain('Re-snapshot')
+    resnap.click()
+    expect(deps.onResnapshot).toHaveBeenCalledWith('page-02')
+  })
+
+  it('omits the re-snapshot action when onResnapshot is not wired', () => {
+    // Default mkDeps has no onResnapshot.
+    const panel = createPanel(mkDeps(session, 'page-02'))
+    panel.refresh()
+    expect(panel.el.querySelector('.annotate-panel-resnap')).toBeNull()
+  })
+
   it('close × in the header closes the panel', () => {
     const panel = createPanel(mkDeps(session))
     panel.open()
