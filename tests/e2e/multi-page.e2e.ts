@@ -4,7 +4,7 @@ import { unzipSync, strFromU8 } from 'fflate'
 
 // Resolve dist/ without node builtins (keeps the spec out of tsc's node-types
 // dependency). import.meta.url → file URL; decode to survive spaces in the path.
-const DIST = decodeURIComponent(new URL('../../dist', import.meta.url).pathname)
+const DIST = decodeURIComponent(new URL('../../dist-e2e', import.meta.url).pathname)
 const PAGE1 = 'http://localhost:8788/testpage.html'
 const PAGE2 = 'http://localhost:8788/page2.html'
 

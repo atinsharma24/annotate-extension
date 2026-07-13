@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "build:e2e": "VITE_E2E=1 vite build",
+    "build:e2e": "VITE_E2E=1 vite build --outDir dist-e2e",
     "test": "vitest run --passWithNoTests",
     "test:e2e": "npm run build:e2e && playwright test",
     "typecheck": "tsc --noEmit"

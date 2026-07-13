@@ -100,7 +100,9 @@ export function mountOverlay(): Overlay {
       chromeLayerEl.style.display = 'none'
     },
     showChrome() {
-      toolbarEl.style.display = ''
+      // Respect the minimized state: the chrome layer comes back (dot included),
+      // but the toolbar stays collapsed until the user restores it.
+      toolbarEl.style.display = overlay.minimized ? 'none' : ''
       chromeLayerEl.style.display = ''
     },
     setMinimized(v) {
