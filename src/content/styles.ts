@@ -72,6 +72,7 @@ export const OVERLAY_CSS = `
 }
 
 /* Active mode button, driven by [data-mode] on the toolbar. */
+.annotate-toolbar[data-mode='browse'] button[data-mode='browse'],
 .annotate-toolbar[data-mode='draw'] button[data-mode='draw'],
 .annotate-toolbar[data-mode='select'] button[data-mode='select'],
 .annotate-toolbar[data-mode='text'] button[data-mode='text'] {
@@ -441,6 +442,9 @@ export const OVERLAY_CSS = `
 /* ===================================================================
    Mode cursors — applied to the mode surfaces by index.ts.
    =================================================================== */
+/* Browse mode releases all input surfaces (pointer-events:none, surfaces
+   display:none in index.ts's applyMode), so the page shows its own default
+   cursor — nothing to override here. */
 .annotate-cursor-draw { cursor: crosshair; }
 .annotate-cursor-select { cursor: copy; }
 .annotate-cursor-text { cursor: text; }

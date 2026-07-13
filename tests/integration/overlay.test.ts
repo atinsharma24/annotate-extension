@@ -13,8 +13,8 @@ describe('overlay', () => {
     expect(document.querySelectorAll('[data-annotate-root]')).toHaveLength(1)
   })
 
-  it('starts in select mode and switches modes', () => {
-    expect(overlay.mode).toBe('select')
+  it('starts in browse mode (v1.2 default) and switches modes', () => {
+    expect(overlay.mode).toBe('browse')
     overlay.setMode('draw')
     expect(overlay.mode).toBe('draw')
   })
@@ -51,9 +51,20 @@ describe('overlay extras (toolbar, events, color, subscriptions)', () => {
   })
 
   it('toolbar reflects the active mode via [data-mode]', () => {
-    expect(overlay.toolbarEl.dataset['mode']).toBe('select')
+    expect(overlay.toolbarEl.dataset['mode']).toBe('browse')
     overlay.setMode('text')
     expect(overlay.toolbarEl.dataset['mode']).toBe('text')
+  })
+
+  it('browse mode button is first, carries a data-tip, and switches to browse', () => {
+    const modeButtons = overlay.toolbarEl.querySelectorAll<HTMLButtonElement>('button[data-mode]')
+    expect(modeButtons[0]!.dataset['mode']).toBe('browse')
+    const browseBtn = overlay.toolbarEl.querySelector<HTMLButtonElement>('button[data-mode="browse"]')
+    expect(browseBtn).toBeTruthy()
+    expect((browseBtn!.getAttribute('data-tip') ?? '').length).toBeGreaterThan(0)
+    overlay.setMode('draw')
+    browseBtn!.click()
+    expect(overlay.mode).toBe('browse')
   })
 
   it('mode buttons call setMode', () => {
@@ -224,9 +235,10 @@ describe('overlay v1.1 chrome (tooltips, tools, minimize, toast, hint)', () => {
     overlay.showHint()
     const hint = overlay.shadow.querySelector<HTMLElement>('.annotate-hint')
     expect(hint).toBeTruthy()
-    expect(hint!.textContent).toContain('Pin or draw')
-    expect(hint!.textContent).toContain('Snapshot')
+    expect(hint!.textContent).toContain('Pick a tool')
+    expect(hint!.textContent).toContain('Browse')
     expect(hint!.textContent).toContain('Publish')
+    expect(hint!.textContent).toContain('automatic')
     const close = hint!.querySelector<HTMLButtonElement>('.annotate-hint-close')
     expect(close).toBeTruthy()
     close!.click()

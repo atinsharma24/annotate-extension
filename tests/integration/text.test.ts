@@ -90,6 +90,30 @@ describe('TextController', () => {
     expect(layer2.querySelector('[data-note-id]')).toBeNull()
   })
 
+  it('hideEditor/showEditor hide the open editor but preserve the textarea value', () => {
+    ctl.beginNote(10, 10)
+    const editor = layer.querySelector('.annotate-note-editor') as HTMLElement | null
+    expect(editor).not.toBeNull()
+    const textarea = editor!.querySelector('textarea') as HTMLTextAreaElement | null
+    expect(textarea).not.toBeNull()
+    textarea!.value = 'half-typed note'
+
+    ctl.hideEditor()
+    expect(editor!.style.display).toBe('none')
+
+    ctl.showEditor()
+    expect(editor!.style.display).not.toBe('none')
+    // The user's in-progress text must survive the hide/show round-trip.
+    expect(textarea!.value).toBe('half-typed note')
+  })
+
+  it('hideEditor/showEditor are no-ops when no editor is open', () => {
+    expect(() => {
+      ctl.hideEditor()
+      ctl.showEditor()
+    }).not.toThrow()
+  })
+
   it('opens the editor in document coordinates (absolute), offset by scroll', () => {
     Object.defineProperty(window, 'scrollX', { value: 0, configurable: true })
     Object.defineProperty(window, 'scrollY', { value: 200, configurable: true })

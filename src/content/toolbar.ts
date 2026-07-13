@@ -4,7 +4,7 @@
 // buttons (draw mode) set overlay.tool and dispatch annotate:tool.
 import type { Overlay, DrawTool } from './overlay'
 
-export type Mode = 'select' | 'draw' | 'text'
+export type Mode = 'browse' | 'select' | 'draw' | 'text'
 
 export const COLORS = ['#ff3333', '#3355ff', '#22aa55', '#ffaa00'] as const
 
@@ -16,6 +16,7 @@ const COLOR_TIPS: Record<string, string> = {
 }
 
 const MODES: ReadonlyArray<{ mode: Mode; label: string; tip: string }> = [
+  { mode: 'browse', label: '🖱', tip: 'Browse — use the page normally (Esc)' },
   { mode: 'draw', label: '✏️', tip: 'Draw shapes' },
   { mode: 'select', label: '⌖', tip: 'Pin elements' },
   { mode: 'text', label: '📝', tip: 'Add notes' },

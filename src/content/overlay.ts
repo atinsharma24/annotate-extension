@@ -81,7 +81,7 @@ export function mountOverlay(): Overlay {
   let hintEl: HTMLElement | null = null
 
   const overlay: Overlay = {
-    mode: 'select',
+    mode: 'browse',
     color: '#ff3333',
     tool: 'rect',
     minimized: false,
@@ -143,7 +143,7 @@ export function mountOverlay(): Overlay {
       const text = document.createElement('span')
       text.className = 'annotate-hint-text'
       text.textContent =
-        '1 Pin or draw · 2 Snapshot each page · 3 Publish once — the session follows you across pages'
+        '1 Pick a tool to annotate · 2 Browse & annotate across pages · 3 Publish once — snapshots are automatic'
       const close = document.createElement('button')
       close.type = 'button'
       close.className = 'annotate-hint-close'

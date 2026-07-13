@@ -13,6 +13,7 @@ import { DrawController } from './modes/draw'
 import { SelectController } from './modes/select'
 import { TextController } from './modes/text'
 import { createPanel, type Panel, type JumpKind } from './panel'
+import { createDebouncer } from './lib/debounce'
 
 // Double-injection guard: the background may re-inject on navigation.
 if ((window as unknown as { __annotateInjected?: boolean }).__annotateInjected) {
@@ -74,6 +75,45 @@ async function main(): Promise<void> {
     }, 2500)
   }
 
+  // --- auto-snapshot (v1.2) -------------------------------------------------
+  // Manual 📸 becomes an override: after ANY annotation mutation on the current
+  // page we schedule a silent auto-capture 1500ms after the LAST mutation. This
+  // removes the "forgot to snapshot" foot-gun the manual-only flow had.
+  const AUTO_CAPTURE_MS = 1500
+
+  function currentPageAnnotationCount(): number {
+    return ps.page.elements.length + ps.page.notes.length + ps.page.drawings.length
+  }
+
+  // Silent capture path shared by the auto-capture timer and publish-finalize.
+  // No out-of-viewport confirm, no success toast; on {ok:false} (e.g. the
+  // background's in-flight guard) we swallow — the next mutation reschedules.
+  async function autoSnapshot(opts?: { flash?: boolean }): Promise<void> {
+    if (currentPageAnnotationCount() === 0) return
+    await ps.flush()
+    try {
+      const res = (await chrome.runtime.sendMessage({
+        kind: 'CAPTURE_PAGE',
+        pageId: ps.page.page_id,
+      })) as MsgResponse | undefined
+      if (res && res.ok === false) return
+      if (opts?.flash) flashStatus('📸 auto-saved')
+    } catch {
+      // Best-effort — swallow; a later mutation (or publish) retries.
+    }
+  }
+
+  const autoCapture = createDebouncer(() => {
+    void autoSnapshot({ flash: true })
+  }, AUTO_CAPTURE_MS)
+
+  // Called at every annotation mutation site (add/edit/move/delete): refresh the
+  // status/panel AND (re)arm the trailing auto-capture.
+  function onAnnotationMutation(): void {
+    updateStatus()
+    autoCapture.schedule()
+  }
+
   // --- mode surfaces (inside the annotation layer) -------------------------
   const layer = overlay.annotationLayerEl
 
@@ -120,20 +160,20 @@ async function main(): Promise<void> {
     getDrawings: () => ps.page.drawings,
     addDrawing: (d) => {
       ps.addDrawing(d)
-      updateStatus()
+      onAnnotationMutation()
     },
     removeLast: () => {
       const d = ps.undoDrawing()
-      updateStatus()
+      onAnnotationMutation()
       return d
     },
     updateDrawing: (d) => {
       ps.updateDrawing(d)
-      updateStatus()
+      onAnnotationMutation()
     },
     removeDrawing: (id) => {
       ps.removeFromPage(ps.page.page_id, 'drawings', id)
-      updateStatus()
+      onAnnotationMutation()
     },
     nextId: () => ps.nextId('D'),
     canvas,
@@ -143,11 +183,11 @@ async function main(): Promise<void> {
     getPinned: () => ps.page.elements,
     addPinned: (e) => {
       ps.addPinned(e)
-      updateStatus()
+      onAnnotationMutation()
     },
     removePinned: (id) => {
       ps.removePinned(id)
-      updateStatus()
+      onAnnotationMutation()
     },
     nextId: () => ps.nextId('E'),
     annotationLayer: layer,
@@ -157,14 +197,14 @@ async function main(): Promise<void> {
     getNotes: () => ps.page.notes,
     addNote: (n) => {
       ps.addNote(n)
-      updateStatus()
+      onAnnotationMutation()
     },
     nextId: () => ps.nextId('N'),
     findPinnedAt: (vx, vy) => selectController.findPinnedAt(vx, vy),
     getElementBbox: (id) => ps.page.elements.find((e) => e.id === id)?.bbox_document ?? null,
     removeNote: (id) => {
       ps.removeNote(id)
-      updateStatus()
+      onAnnotationMutation()
     },
     annotationLayer: layer,
   })
@@ -241,7 +281,7 @@ async function main(): Promise<void> {
   const onSelDelClick = (e: MouseEvent): void => {
     e.stopPropagation()
     drawController.deleteSelected()
-    updateStatus()
+    onAnnotationMutation()
   }
   selDelBtn.addEventListener('click', onSelDelClick)
 
@@ -255,19 +295,37 @@ async function main(): Promise<void> {
     selDelBtn.style.top = `${bbox.y - 18}px`
   })
 
-  // Delete/Backspace deletes the selected shape — only in draw mode, and never
-  // while typing in a text field (page inputs OR the shadow-DOM note/panel
-  // editors, which retarget to the host at window scope).
+  // Returns true when a keystroke is going into a text field — page inputs OR
+  // the shadow-DOM note/panel editors (which retarget to the host at window
+  // scope). Shared by the Esc and Delete/Backspace handlers below.
+  const typingInField = (e: KeyboardEvent): boolean => {
+    const lt = e.target as HTMLElement | null
+    if (lt && (lt.tagName === 'TEXTAREA' || lt.tagName === 'INPUT' || lt.isContentEditable))
+      return true
+    const st = overlay.shadow.activeElement as HTMLElement | null
+    return !!(st && (st.tagName === 'TEXTAREA' || st.tagName === 'INPUT'))
+  }
+
+  // Esc → the real "pause": drop to browse mode (releases all input surfaces),
+  // cancelling any pending note editor and clearing the draw selection. No-op
+  // when already browsing or while typing (the editor's own Esc cancels there).
+  // Delete/Backspace deletes the selected shape — only in draw mode.
   const onKeyDown = (e: KeyboardEvent): void => {
+    if (e.key === 'Escape') {
+      if (overlay.mode === 'browse') return
+      if (typingInField(e)) return
+      e.preventDefault()
+      textController.cancelNote()
+      drawController.select(null)
+      overlay.setMode('browse')
+      return
+    }
     if (e.key !== 'Delete' && e.key !== 'Backspace') return
     if (overlay.mode !== 'draw' || !drawController.selectedId) return
-    const lt = e.target as HTMLElement | null
-    if (lt && (lt.tagName === 'TEXTAREA' || lt.tagName === 'INPUT' || lt.isContentEditable)) return
-    const st = overlay.shadow.activeElement as HTMLElement | null
-    if (st && (st.tagName === 'TEXTAREA' || st.tagName === 'INPUT')) return
+    if (typingInField(e)) return
     e.preventDefault()
     drawController.deleteSelected()
-    updateStatus()
+    onAnnotationMutation()
   }
   window.addEventListener('keydown', onKeyDown, true)
 
@@ -316,7 +374,7 @@ async function main(): Promise<void> {
       else if (kind === 'drawings') drawController.renderAll()
       else textController.renderAll()
     }
-    updateStatus() // also refreshes the panel
+    onAnnotationMutation() // refreshes status/panel and re-arms auto-capture
   }
 
   const onPanel = (): void => {
@@ -339,7 +397,7 @@ async function main(): Promise<void> {
         onEditNote: (pageId, id, text) => {
           ps.editNoteInPage(pageId, id, text)
           if (pageId === ps.page.page_id) textController.renderAll()
-          updateStatus()
+          onAnnotationMutation()
           panel?.refresh()
         },
         onJumpTo: (kind, pageId, id) => panelJumpTo(kind, pageId, id),
@@ -361,6 +419,9 @@ async function main(): Promise<void> {
   overlay.hostEl.addEventListener('annotate:tool', onTool)
 
   const onMinimize = (): void => {
+    // Minimize is a real pause: drop to browse first so the page is fully
+    // interactive while the toolbar is collapsed, THEN hide the chrome.
+    overlay.setMode('browse')
     overlay.setMinimized(true)
     void persistMinimized(true)
   }
@@ -403,6 +464,12 @@ async function main(): Promise<void> {
   }
 
   // --- mode switching ------------------------------------------------------
+  // In 'browse' mode ALL three surfaces go pointer-events:none and the
+  // select/text surfaces are display:none, so nothing intercepts page input —
+  // links navigate, buttons click, forms type. The draw canvas STAYS in the DOM
+  // and visible (pointer-events:none) so existing strokes keep rendering; pins,
+  // note boxes and their × delete buttons live in the annotation layer (whose
+  // pointer-events opt-ins are independent of these surfaces) and stay usable.
   function applyMode(m: Mode): void {
     canvas.style.pointerEvents = m === 'draw' ? 'auto' : 'none'
     selectSurface.style.pointerEvents = m === 'select' ? 'auto' : 'none'
@@ -452,6 +519,10 @@ async function main(): Promise<void> {
 
   const onPublish = (): void => {
     void (async () => {
+      // Finalize: cancel any pending auto-capture and take one fresh silent
+      // snapshot so the newest annotation state ships (ignore failure).
+      autoCapture.cancel()
+      await autoSnapshot()
       await ps.flush()
       try {
         const res = (await chrome.runtime.sendMessage({ kind: 'PUBLISH' })) as
@@ -569,6 +640,9 @@ async function main(): Promise<void> {
   const handleUrlChange = async (): Promise<void> => {
     if (location.href === lastUrl) return
     lastUrl = location.href
+    // The pending auto-capture targets the page we're leaving — drop it. The new
+    // page re-arms its own on the first mutation there.
+    autoCapture.cancel()
     await ps.onUrlChange(location.href, document.title)
     rerenderAll()
     updateStatus()
@@ -640,9 +714,15 @@ async function main(): Promise<void> {
       // The selection × lives in the (un-hidden) annotation layer, so clear the
       // selection to keep it out of the capture. The panel is chrome → hidden.
       drawController.select(null)
+      // The note editor ALSO lives in the annotation layer (not the chrome
+      // layer), so overlay.hideChrome() doesn't touch it — a half-typed note
+      // would burn into the (auto-)snapshot. Hide it without discarding the
+      // user's text; restore on SHOW_CHROME.
+      textController.hideEditor()
       sendResponse({ ok: true })
     } else if (kind === 'SHOW_CHROME') {
       overlay.showChrome()
+      textController.showEditor()
       sendResponse({ ok: true })
     }
     // Respond synchronously; no `return true` needed.
@@ -671,6 +751,7 @@ async function main(): Promise<void> {
     overlay.hostEl.removeEventListener('annotate:minimize', onMinimize)
     overlay.hostEl.removeEventListener('annotate:restore', onRestore)
     chrome.runtime.onMessage.removeListener(messageHandler)
+    autoCapture.cancel()
     if (statusTimer) {
       clearTimeout(statusTimer)
       statusTimer = null

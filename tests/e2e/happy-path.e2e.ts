@@ -1,4 +1,5 @@
 import { test, expect, chromium } from '@playwright/test'
+import type { Worker } from '@playwright/test'
 import { unzipSync, strFromU8 } from 'fflate'
 
 // Resolve dist/ without node builtins (keeps the spec out of tsc's node-types
@@ -7,6 +8,27 @@ const DIST = decodeURIComponent(new URL('../../dist-e2e', import.meta.url).pathn
 const FIXTURE = 'http://localhost:8788/testpage.html'
 
 const norm = (s: string): string => s.replace(/\s+/g, ' ').trim()
+
+// v1.2 auto-snapshot proof: poll the SW's stored session until the CURRENT page
+// (last entry) carries a screenshot. The content script schedules the capture
+// itself (1500ms debounce after the last annotation mutation) — there is no
+// explicit captureForTab call anymore. Reading chrome.storage.local directly
+// keeps the assertion on the real, background-owned capture artifact.
+async function pollForScreenshot(sw: Worker, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const has = await sw.evaluate(async () => {
+      const { session } = await chrome.storage.local.get('session')
+      const pages = (session as { pages?: { screenshot: string | null }[] } | undefined)?.pages
+      if (!pages || pages.length === 0) return false
+      const last = pages[pages.length - 1]
+      return !!last && last.screenshot != null
+    })
+    if (has) return true
+    await new Promise((r) => setTimeout(r, 250))
+  }
+  return false
+}
 
 // The main-world bridge (window.__annotateTestApi) is promise-based.
 type TestApi = {
@@ -86,16 +108,18 @@ test('annotate → capture → publish produces a valid, re-resolvable bundle (K
     await page.waitForTimeout(150)
     expect(await page.evaluate(() => (window as unknown as TestApi).__annotateTestApi.pinBySelector('.faq-cta'))).toBe(true)
 
-    // Persist the in-memory page entry (mirrors onCapture's pre-capture flush).
+    // Persist the in-memory page entry so annotations are in storage even before
+    // the auto-snapshot fires (the auto path flushes again on its own).
     await page.evaluate(() => (window as unknown as TestApi).__annotateTestApi.flush())
 
-    // --- capture via the SW hook (real CAPTURE_PAGE path) --------------------
-    await sw.evaluate(
-      (id) => (globalThis as unknown as { captureForTab: (i: number) => Promise<void> }).captureForTab(id),
-      tabId,
-    )
+    // --- v1.2 auto-snapshot: NO explicit capture ----------------------------
+    // The content script scheduled an auto-capture after the last annotation
+    // mutation above (1500ms debounce → real CAPTURE_PAGE path). Prove it end-to-
+    // end by polling the SW's stored session for a screenshot on the current page.
+    const captured = await pollForScreenshot(sw, 8_000)
+    expect(captured, 'auto-snapshot should capture the current page within ~8s').toBe(true)
 
-    // HIDE_CHROME → SHOW_CHROME handshake restored the toolbar.
+    // HIDE_CHROME → SHOW_CHROME handshake (run inside capturePage) restored the toolbar.
     expect(await page.evaluate(() => (window as unknown as TestApi).__annotateTestApi.getToolbarVisible())).toBe(true)
 
     // --- publish (dry run) → unzip in-test -----------------------------------

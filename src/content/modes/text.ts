@@ -168,6 +168,22 @@ export class TextController {
   }
 
   /**
+   * Hide the open editor WITHOUT discarding it — used during capture
+   * (HIDE_CHROME) so a half-typed note doesn't burn into a snapshot. The editor
+   * lives in the annotation layer (not the chrome layer), so it isn't hidden by
+   * overlay.hideChrome(); we hide it explicitly here and restore it on
+   * showEditor(). No-op when no editor is open. The textarea value is preserved.
+   */
+  hideEditor(): void {
+    if (this.editorEl) this.editorEl.style.display = 'none'
+  }
+
+  /** Restore an editor hidden by hideEditor() (used on SHOW_CHROME). */
+  showEditor(): void {
+    if (this.editorEl) this.editorEl.style.display = ''
+  }
+
+  /**
    * Document-space top-left for the editor, clamped to the current viewport so
    * it can't open off-screen. Floating notes anchor at the click point (already
    * document coords); element-attached notes open just past the element's bbox
