@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Acme Pricing</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      color: #1a1a2e;
+      background: #f5f6fb;
+    }
+    /* Empty top band so a floating note at (6,6) hits nothing pinnable. */
+    .topnav {
+      height: 56px;
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      padding: 0 32px;
+      background: #ffffff;
+      border-bottom: 1px solid #e6e8f0;
+    }
+    .topnav .brand { margin-right: auto; font-weight: 700; }
+    header.hero {
+      text-align: center;
+      padding: 64px 24px 32px;
+    }
+    header.hero h1 { font-size: 40px; margin: 0 0 12px; }
+    header.hero p { font-size: 18px; color: #55607a; margin: 0; }
+    .pricing {
+      display: flex;
+      gap: 24px;
+      justify-content: center;
+      flex-wrap: wrap;
+      padding: 32px 24px 64px;
+    }
+    .card {
+      background: #ffffff;
+      border: 1px solid #e6e8f0;
+      border-radius: 16px;
+      width: 300px;
+      padding: 28px;
+      box-shadow: 0 8px 24px rgba(20, 25, 60, 0.06);
+    }
+    .card h2 { margin: 0 0 4px; font-size: 22px; }
+    .card .price { font-size: 36px; font-weight: 800; margin: 8px 0 16px; }
+    ul.plan-features {
+      list-style: none;
+      padding: 0;
+      margin: 0 0 24px;
+    }
+    ul.plan-features li.plan-feature {
+      padding: 8px 0;
+      border-bottom: 1px solid #f0f1f6;
+      font-size: 15px;
+      color: #3a4256;
+    }
+    button {
+      font: inherit;
+      cursor: pointer;
+      border: none;
+      border-radius: 10px;
+      padding: 12px 18px;
+      width: 100%;
+      font-weight: 600;
+    }
+    button.cta { background: #4463f0; color: #fff; }
+    button.checkout-btn { background: #10b981; color: #fff; margin-top: 12px; }
+    .band {
+      min-height: 520px;
+      padding: 72px 24px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 16px;
+    }
+    .band.alt { background: #eef1fb; }
+    .faq {
+      max-width: 640px;
+      text-align: center;
+    }
+    button.faq-cta {
+      width: auto;
+      background: #1a1a2e;
+      color: #fff;
+      margin-top: 24px;
+    }
+    footer { padding: 48px 24px; text-align: center; color: #7a8299; }
+  </style>
+</head>
+<body>
+  <nav class="topnav">
+    <span class="brand">Acme</span>
+    <span>Docs</span>
+  </nav>
+
+  <header class="hero">
+    <h1 id="pricing-header">Simple, transparent pricing</h1>
+    <p>Choose the plan that fits your team. No hidden fees, cancel anytime.</p>
+  </header>
+
+  <section class="pricing">
+    <div class="card">
+      <h2>Starter</h2>
+      <div class="price">$0</div>
+      <ul class="plan-features">
+        <li class="plan-feature">Up to 3 projects</li>
+        <li class="plan-feature">Community support</li>
+        <li class="plan-feature">1 GB storage</li>
+      </ul>
+      <!-- Hashed + stable class mix: selector must resolve to `.cta`, never css-x9k2. -->
+      <button class="css-x9k2 cta">Start free trial</button>
+    </div>
+
+    <div class="card">
+      <h2>Pro</h2>
+      <div class="price">$29</div>
+      <ul class="plan-features">
+        <li class="plan-feature">Unlimited projects</li>
+        <li class="plan-feature">Priority support</li>
+        <li class="plan-feature">100 GB storage</li>
+      </ul>
+      <button class="css-x9k2 cta-pro" data-testid="checkout">Checkout with Pro</button>
+    </div>
+  </section>
+
+  <section class="band alt">
+    <h2>Trusted by teams everywhere</h2>
+    <p>Thousands of companies build better products with Acme every day.</p>
+  </section>
+
+  <section class="band faq-section">
+    <div class="faq">
+      <h2>Frequently asked questions</h2>
+      <p>Still have questions about billing, security, or onboarding?</p>
+      <button class="faq-cta">Contact our sales team</button>
+    </div>
+  </section>
+
+  <footer>© 2026 Acme, Inc. All rights reserved.</footer>
+</body>
+</html>

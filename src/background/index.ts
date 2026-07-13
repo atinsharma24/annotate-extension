@@ -12,7 +12,7 @@ import { capturePage, isRestrictedUrl, type CaptureDeps, type Viewport } from '.
 import { buildZip } from './bundle'
 import { createSession, loadSession, saveSession, discardSession } from '../shared/session'
 import type { Msg, MsgResponse } from '../shared/types'
-import { downloadStamp, zipToDataUrl, prunEmptyPages } from './util'
+import { downloadStamp, zipToDataUrl, prunEmptyPages, bytesToBase64 } from './util'
 
 // --- annotating-tabs tracking (chrome.storage.session) ----------------------
 
@@ -57,6 +57,18 @@ chrome.action.onClicked.addListener((tab) => {
   void handleIconClick(tab)
 })
 
+/**
+ * Start (or resume) annotating a tab: create a session if none exists, mark the
+ * tab as annotating, and inject the content script. This is the single code path
+ * shared by the icon click and the E2E `startSessionForTab` hook — injection
+ * errors propagate to the caller (the icon-click wrapper swallows them).
+ */
+async function startAnnotatingTab(tabId: number): Promise<void> {
+  if (!(await loadSession())) await createSession()
+  await addAnnotatingTab(tabId)
+  await injectContentScript(tabId)
+}
+
 async function handleIconClick(tab: chrome.tabs.Tab): Promise<void> {
   const tabId = tab.id
   if (tabId === undefined) return
@@ -69,10 +81,8 @@ async function handleIconClick(tab: chrome.tabs.Tab): Promise<void> {
     return
   }
 
-  if (!(await loadSession())) await createSession()
-  await addAnnotatingTab(tabId)
   try {
-    await injectContentScript(tabId)
+    await startAnnotatingTab(tabId)
   } catch (err) {
     // Some pages refuse injection (e.g. CSP-locked, or a race with navigation).
     console.warn('[annotate] content-script injection failed', err)
@@ -263,4 +273,77 @@ async function handleSessionStatus(): Promise<SessionStatus> {
     { elements: 0, drawings: 0, notes: 0 },
   )
   return { active: true, pageCount: session.pages.length, annotationCounts }
+}
+
+// --- E2E test hooks ----------------------------------------------------------
+// Exposed on the service-worker global ONLY under `npm run build:e2e`. In
+// production `__E2E__` inlines to `false`, so this whole block (and the globals
+// it assigns) is dead-code-eliminated. Each hook reuses a production code path:
+// startSessionForTab → the icon-click injection path; captureForTab → the
+// CAPTURE_PAGE handler; publishDryRun → the PUBLISH zip-build path minus the
+// download + discard.
+if (__E2E__) {
+  // MAIN-world shim (window.__annotateTestApi): promise-returning methods that
+  // round-trip over CustomEvents to the isolated-world content-script handler.
+  // Injected via chrome.scripting with world:'MAIN', which bypasses the page CSP
+  // that blocks inline <script> bridges.
+  const mainWorldBridge = (): void => {
+    let seq = 0
+    const call = (method: string, args: unknown[]): Promise<unknown> =>
+      new Promise((resolve, reject) => {
+        const id = ++seq
+        const onRet = (ev: Event): void => {
+          const d = (ev as CustomEvent).detail as { id: number; ok: boolean; value: unknown }
+          if (!d || d.id !== id) return
+          window.removeEventListener('__annotate_test_ret', onRet)
+          if (d.ok) resolve(d.value)
+          else reject(new Error(String(d.value)))
+        }
+        window.addEventListener('__annotate_test_ret', onRet)
+        window.dispatchEvent(new CustomEvent('__annotate_test_call', { detail: { id, method, args } }))
+      })
+    ;(window as unknown as { __annotateTestApi: unknown }).__annotateTestApi = {
+      pinBySelector: (sel: string) => call('pinBySelector', [sel]),
+      addFloatingNote: (vx: number, vy: number, text: string) =>
+        call('addFloatingNote', [vx, vy, text]),
+      addElementNote: (pinId: string, text: string) => call('addElementNote', [pinId, text]),
+      getToolbarVisible: () => call('getToolbarVisible', []),
+      flush: () => call('flush', []),
+    }
+  }
+
+  const startSessionForTab = async (tabId: number): Promise<void> => {
+    await startAnnotatingTab(tabId)
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      world: 'MAIN',
+      func: mainWorldBridge,
+    })
+  }
+
+  const captureForTab = async (tabId: number): Promise<void> => {
+    const session = await loadSession()
+    if (!session) throw new Error('No active session')
+    // Current page = the last entry of the stored session (design §2).
+    const page = session.pages[session.pages.length - 1]
+    if (!page) throw new Error('No page to capture')
+    const tab = await chrome.tabs.get(tabId)
+    await handleCapture(page.page_id, tabId, tab.windowId)
+  }
+
+  const publishDryRun = async (): Promise<string> => {
+    const session = await loadSession()
+    if (!session) throw new Error('No active session')
+    const pruned = prunEmptyPages(session)
+    if (pruned.pages.length === 0) throw new Error('Nothing to publish')
+    // Build the exact bundle PUBLISH would download, but return it as base64
+    // instead of writing it to disk or discarding the session.
+    return bytesToBase64(buildZip(pruned, chrome.runtime.getManifest().version))
+  }
+
+  Object.assign(globalThis as Record<string, unknown>, {
+    startSessionForTab,
+    captureForTab,
+    publishDryRun,
+  })
 }

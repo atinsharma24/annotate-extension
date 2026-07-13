@@ -457,6 +457,84 @@ async function main(): Promise<void> {
   applyMode(overlay.mode)
   rerenderAll()
   updateStatus()
+
+  // --- E2E test hooks ------------------------------------------------------
+  // Stripped from production builds (`__E2E__` inlines to `false`). Drives the
+  // real controllers; bridged into the page's MAIN world so Playwright's
+  // page.evaluate can reach it (content scripts run in an isolated world).
+  if (__E2E__) installTestApi(selectController, textController, overlay, ps)
+}
+
+/**
+ * Isolated-world half of the E2E test bridge. The content script runs in an
+ * isolated world Playwright's page.evaluate cannot reach, so the MAIN-world
+ * `window.__annotateTestApi` shim (injected by the background's startSessionForTab
+ * hook) round-trips over CustomEvents to this handler, which drives the real
+ * select/text controllers. E2E-only: only called from inside `if (__E2E__)`, so
+ * it tree-shakes away in production.
+ */
+function installTestApi(
+  selectController: SelectController,
+  textController: TextController,
+  overlay: ReturnType<typeof mountOverlay>,
+  ps: PageSession,
+): void {
+  const impl: Record<string, (...args: never[]) => unknown> = {
+    pinBySelector: ((sel: string): boolean => {
+      const el = document.querySelector(sel)
+      if (!el) return false
+      selectController.pinElement(el)
+      return true
+    }) as (...args: never[]) => unknown,
+    addFloatingNote: ((vx: number, vy: number, text: string): boolean => {
+      textController.beginNote(vx, vy)
+      textController.commitNote(text)
+      return true
+    }) as (...args: never[]) => unknown,
+    addElementNote: ((pinId: string, text: string): boolean => {
+      const pin = ps.page.elements.find((e) => e.id === pinId)
+      if (!pin) return false
+      const b = pin.bbox_document
+      // Aim the note at the pin's viewport center so findPinnedAt attaches it.
+      textController.beginNote(
+        b.x - (window.scrollX || 0) + b.w / 2,
+        b.y - (window.scrollY || 0) + b.h / 2,
+      )
+      textController.commitNote(text)
+      return true
+    }) as (...args: never[]) => unknown,
+    getToolbarVisible: (((): boolean =>
+      overlay.toolbarEl.style.display !== 'none') as (...args: never[]) => unknown),
+    // Mirrors onCapture's `await ps.flush()` — persist the in-memory page entry
+    // to chrome.storage.local so the background's captureForTab/publishDryRun
+    // hooks (which read storage) see it.
+    flush: (((): Promise<void> => ps.flush()) as (...args: never[]) => unknown),
+  }
+
+  // Isolated-world handler: run the requested method (awaiting async ones) and
+  // reply with the result.
+  window.addEventListener('__annotate_test_call', (ev: Event) => {
+    const detail = (ev as CustomEvent).detail as {
+      id: number
+      method: string
+      args: never[]
+    }
+    void (async () => {
+      let ok = true
+      let value: unknown
+      try {
+        const fn = impl[detail.method]
+        if (!fn) throw new Error(`unknown test method: ${detail.method}`)
+        value = await fn(...(detail.args ?? []))
+      } catch (err) {
+        ok = false
+        value = String(err)
+      }
+      window.dispatchEvent(
+        new CustomEvent('__annotate_test_ret', { detail: { id: detail.id, ok, value } }),
+      )
+    })()
+  })
 }
 
 // --- helpers ---------------------------------------------------------------

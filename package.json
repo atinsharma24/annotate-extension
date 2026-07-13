@@ -7,7 +7,9 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:e2e": "VITE_E2E=1 vite build",
     "test": "vitest run --passWithNoTests",
+    "test:e2e": "npm run build:e2e && playwright test",
     "typecheck": "tsc --noEmit"
   },
   "license": "ISC",
