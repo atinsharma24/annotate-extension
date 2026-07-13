@@ -69,6 +69,110 @@ async function installBridge(sw: Worker, page: Page, tabId: number): Promise<voi
   await page.waitForTimeout(150)
 }
 
+/** Poll until the annotation overlay host is GONE from `page`. */
+async function waitForOverlayGone(page: Page, timeoutMs = 5_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const count = await page.locator('[data-annotate-root]').count().catch(() => 1)
+    if (count === 0) return true
+    await page.waitForTimeout(100)
+  }
+  return false
+}
+
+test('reopen after discard: overlay tears down on background discard, re-mounts on reopen (injection-guard reset)', async () => {
+  const ctx = await chromium.launchPersistentContext('', {
+    channel: 'chromium',
+    headless: true,
+    args: [
+      `--disable-extensions-except=${DIST}`,
+      `--load-extension=${DIST}`,
+      '--no-first-run',
+      '--no-default-browser-check',
+    ],
+  })
+
+  const swLogs: string[] = []
+  try {
+    let [sw] = ctx.serviceWorkers()
+    if (!sw) sw = await ctx.waitForEvent('serviceworker')
+    sw.on('console', (m) => swLogs.push(`[sw] ${m.type()}: ${m.text()}`))
+
+    const page = await ctx.newPage()
+    await page.goto(PAGE1)
+    await page.bringToFront()
+
+    // --- start a session + pin an element ----------------------------------
+    const tabId = await sw.evaluate(async () => {
+      const tabs = await chrome.tabs.query({ url: 'http://localhost:8788/*' })
+      const id = tabs[0]!.id!
+      await (globalThis as unknown as { startSessionForTab: (i: number) => Promise<void> })
+        .startSessionForTab(id)
+      return id
+    })
+    expect(typeof tabId).toBe('number')
+
+    await page.waitForSelector('[data-annotate-root]', { state: 'attached', timeout: 15_000 })
+    await page.waitForFunction(
+      () => !!(window as unknown as Partial<TestApi>).__annotateTestApi,
+      undefined,
+      { timeout: 15_000 },
+    )
+    await page.waitForTimeout(150) // let the isolated-world test handler attach
+
+    expect(
+      await page.evaluate(() => (window as unknown as TestApi).__annotateTestApi.pinBySelector('.cta')),
+    ).toBe(true)
+
+    // --- DISCARD via the background (popup-equivalent path, no sender tab) ---
+    // This exercises the SESSION_ENDED broadcast: the content script must tear
+    // down its overlay even though the discard did NOT originate from its own
+    // toolbar. Without the broadcast the overlay would linger on a dead session.
+    await sw.evaluate(() =>
+      (globalThis as unknown as { discardForTest: () => Promise<void> }).discardForTest(),
+    )
+
+    const gone = await waitForOverlayGone(page, 5_000)
+    expect(
+      gone,
+      `Overlay did not tear down after a background-initiated discard — SESSION_ENDED not handled.\nSW logs:\n${swLogs.join('\n')}`,
+    ).toBe(true)
+
+    // --- reopen in the SAME tab (no navigation) ----------------------------
+    // Re-mounting only works if teardown() reset window.__annotateInjected = false;
+    // otherwise the double-injection guard would swallow the re-injection and the
+    // overlay would never come back.
+    await sw.evaluate(
+      (id) =>
+        (globalThis as unknown as { startSessionForTab: (i: number) => Promise<void> })
+          .startSessionForTab(id),
+      tabId,
+    )
+
+    const reappeared = await waitForOverlay(page, 10_000)
+    expect(
+      reappeared,
+      `Overlay did not re-mount after reopen — injection guard was not reset.\nSW logs:\n${swLogs.join('\n')}`,
+    ).toBe(true)
+
+    // startSessionForTab re-injects the MAIN-world bridge; wait for the isolated
+    // handler to re-attach, then prove annotation works again on the fresh session.
+    await page.waitForFunction(
+      () => !!(window as unknown as Partial<TestApi>).__annotateTestApi,
+      undefined,
+      { timeout: 15_000 },
+    )
+    await page.waitForTimeout(150)
+
+    expect(
+      await page.evaluate(() => (window as unknown as TestApi).__annotateTestApi.pinBySelector('.cta')),
+      'pinBySelector should work again after reopen',
+    ).toBe(true)
+  } finally {
+    await ctx.close()
+  }
+})
+
 test('multi-page journey: navigation re-injection + one cross-page bundle (KR persistence)', async () => {
   const ctx = await chromium.launchPersistentContext('', {
     channel: 'chromium',

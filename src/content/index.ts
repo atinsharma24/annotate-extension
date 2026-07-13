@@ -14,11 +14,18 @@ import { TextController } from './modes/text'
 import { createPanel, type Panel, type JumpKind } from './panel'
 import { createDebouncer } from './lib/debounce'
 
-// Double-injection guard: the background may re-inject on navigation.
-if ((window as unknown as { __annotateInjected?: boolean }).__annotateInjected) {
-  // already running in this context — do nothing
-} else {
-  ;(window as unknown as { __annotateInjected?: boolean }).__annotateInjected = true
+// Entry point. The CRXJS content-script loader calls this exported `onExecute`
+// on EVERY chrome.scripting.executeScript into a tab — including a re-injection
+// into the SAME document (reopen-after-discard, no navigation). The module body
+// itself only evaluates once per document (the loader's dynamic import is
+// cached), so mounting MUST happen here, not at module top level, or a
+// same-context reopen would be a silent no-op. The __annotateInjected guard
+// (reset to false in teardown) prevents a live overlay from double-mounting
+// while still allowing a remount after teardown.
+export function onExecute(): void {
+  const w = window as unknown as { __annotateInjected?: boolean }
+  if (w.__annotateInjected) return // already mounted in this document
+  w.__annotateInjected = true
   void main()
 }
 
@@ -539,10 +546,9 @@ async function main(): Promise<void> {
         }
         flashStatus('Published ✓ — bundle downloaded')
         // Session is deleted by the background on success; tear down the overlay.
-        setTimeout(() => {
-          teardown()
-          overlay.destroy()
-        }, 1200)
+        // (The background excludes this sender tab from its SESSION_ENDED
+        // broadcast, so we keep the flash + delay and end the session ourselves.)
+        setTimeout(() => endSession(), 1200)
       } catch (err) {
         flashStatus('Publish failed')
         console.warn('[annotate] publish error', err)
@@ -559,8 +565,7 @@ async function main(): Promise<void> {
       } catch (err) {
         console.warn('[annotate] discard error', err)
       }
-      teardown()
-      overlay.destroy()
+      endSession()
     })()
   }
 
@@ -710,12 +715,29 @@ async function main(): Promise<void> {
       overlay.showChrome()
       textController.showEditor()
       sendResponse({ ok: true })
+    } else if (kind === 'SESSION_ENDED') {
+      // The session was published/discarded from the popup (this tab isn't the
+      // sender, so nothing tore us down locally). Remove the now-dead overlay and
+      // reset the injection guard so a later reopen can re-mount in this tab.
+      endSession()
+      sendResponse({ ok: true })
     }
     // Respond synchronously; no `return true` needed.
   }
   chrome.runtime.onMessage.addListener(messageHandler)
 
   // --- teardown ------------------------------------------------------------
+  // Idempotent session end: unwire everything and drop the overlay exactly once.
+  // Reached from three places that can race — the toolbar publish (delayed) and
+  // discard paths, and the background's SESSION_ENDED message — so guard it.
+  let ended = false
+  function endSession(): void {
+    if (ended) return
+    ended = true
+    teardown()
+    overlay.destroy()
+  }
+
   function teardown(): void {
     history.pushState = nativePush
     history.replaceState = nativeReplace
@@ -841,8 +863,16 @@ function installTestApi(
   }
 
   // Isolated-world handler: run the requested method (awaiting async ones) and
-  // reply with the result.
-  window.addEventListener('__annotate_test_call', (ev: Event) => {
+  // reply with the result. Reopen-after-discard re-injects the content script
+  // into the SAME isolated world (no navigation), so a prior main()'s handler is
+  // still attached and bound to torn-down controllers — remove it before adding
+  // the fresh one, or a single test call would drive both the live and the dead
+  // controllers.
+  const testHandlerKey = '__annotate_test_call_handler'
+  const g = window as unknown as Record<string, EventListener | undefined>
+  const prev = g[testHandlerKey]
+  if (prev) window.removeEventListener('__annotate_test_call', prev)
+  const testCallHandler: EventListener = (ev: Event) => {
     const detail = (ev as CustomEvent).detail as {
       id: number
       method: string
@@ -863,7 +893,9 @@ function installTestApi(
         new CustomEvent('__annotate_test_ret', { detail: { id: detail.id, ok, value } }),
       )
     })()
-  })
+  }
+  window.addEventListener('__annotate_test_call', testCallHandler)
+  g[testHandlerKey] = testCallHandler
 }
 
 // --- helpers ---------------------------------------------------------------
@@ -881,5 +913,3 @@ function pointsBBox(points: [number, number][]): BBox {
   if (!Number.isFinite(minX)) return { x: 0, y: 0, w: 0, h: 0 }
   return { x: minX, y: minY, w: maxX - minX, h: maxY - minY }
 }
-
-export {}

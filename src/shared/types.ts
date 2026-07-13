@@ -58,6 +58,12 @@ export type Msg =
   | { kind: 'SESSION_STATUS' }
   | { kind: 'HIDE_CHROME' }
   | { kind: 'SHOW_CHROME' }
+  // Background → content: the active session ended (published or discarded) from
+  // an out-of-tab entry point (the popup). The toolbar path tears down its own
+  // overlay locally; this notifies every OTHER annotating tab so no tab is left
+  // showing a live overlay bound to a dead session. Content handles it by tearing
+  // down + destroying the overlay (which also resets the injection guard).
+  | { kind: 'SESSION_ENDED' }
 
 export type MsgResponse =
   | { ok: true; data?: unknown }

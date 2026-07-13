@@ -47,6 +47,29 @@ async function clearAnnotatingTabs(): Promise<void> {
   await chrome.storage.session.remove(ANNOTATING_KEY)
 }
 
+/**
+ * Tell every annotating tab (optionally excluding one) that the session ended.
+ * Called after a successful publish/discard, BEFORE the annotating set is
+ * cleared, so tabs whose overlay wasn't torn down locally (popup-initiated
+ * publish/discard, or any non-active tab) remove their now-dead overlay instead
+ * of showing a live toolbar bound to a discarded session. `exceptTabId` is the
+ * tab that already tears itself down (the toolbar-initiated sender), so it keeps
+ * its own "Published ✓" flash + delay instead of vanishing instantly.
+ * Best-effort per tab: a tab with no content script (or gone) just rejects.
+ */
+async function notifySessionEnded(exceptTabId?: number): Promise<void> {
+  const tabs = await getAnnotatingTabs()
+  await Promise.all(
+    tabs
+      .filter((t) => t !== exceptTabId)
+      .map((t) =>
+        chrome.tabs.sendMessage(t, { kind: 'SESSION_ENDED' }).catch(() => {
+          /* no content script in that tab (or tab closed) — nothing to end */
+        }),
+      ),
+  )
+}
+
 // --- content-script injection ------------------------------------------------
 
 async function injectContentScript(tabId: number): Promise<void> {
@@ -311,10 +334,12 @@ async function handlePublish(tabId: number | undefined): Promise<void> {
     }
     throw err
   }
-  // Success: the session is gone, so no annotating tab should re-inject. Remove
-  // the publishing tab; if publish was triggered without a tab context, clear
-  // the whole set.
+  // Success: the session is gone, so no annotating tab should re-inject. Notify
+  // every OTHER annotating tab to tear down its overlay (the toolbar sender does
+  // that itself), then remove the publishing tab; if publish was triggered
+  // without a tab context (popup), clear the whole set.
   await discardSession()
+  await notifySessionEnded(tabId)
   if (tabId !== undefined) await removeAnnotatingTab(tabId)
   else await clearAnnotatingTabs()
 }
@@ -323,7 +348,13 @@ async function handlePublish(tabId: number | undefined): Promise<void> {
 
 async function handleDiscard(tabId: number | undefined): Promise<void> {
   await discardSession()
+  // Notify every OTHER annotating tab to tear down (the toolbar sender does that
+  // itself). Then drop the discarding tab; a popup-initiated discard (no tab
+  // context) clears the whole set so stale tab ids can't re-inject a later
+  // session.
+  await notifySessionEnded(tabId)
   if (tabId !== undefined) await removeAnnotatingTab(tabId)
+  else await clearAnnotatingTabs()
 }
 
 // --- SESSION_STATUS ----------------------------------------------------------
@@ -421,6 +452,14 @@ if (__E2E__) {
     await handleCapture(page.page_id, tabId, tab.windowId)
   }
 
+  // Discard the active session via the popup-equivalent path (no tab context):
+  // this exercises the SESSION_ENDED broadcast + annotating-set clear, so the
+  // reopen E2E can assert the overlay tears down from a background-initiated
+  // discard (not a local toolbar teardown) and then re-mounts on reopen.
+  const discardForTest = async (): Promise<void> => {
+    await handleDiscard(undefined)
+  }
+
   const publishDryRun = async (): Promise<string> => {
     const session = await loadSession()
     if (!session) throw new Error('No active session')
@@ -435,6 +474,7 @@ if (__E2E__) {
     startSessionForTab,
     installBridgeForTab,
     captureForTab,
+    discardForTest,
     publishDryRun,
   })
 }
