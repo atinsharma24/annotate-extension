@@ -1,0 +1,74 @@
+// src/background/capture.ts
+// Pure capture-orchestration logic for the background service worker.
+// Chrome APIs are injected via CaptureDeps so this module is unit-testable
+// (design doc §3 capture flow, §5 restricted pages).
+import type { PageEntry } from '../shared/types'
+
+/** Viewport metadata stamped onto a page entry at capture time. */
+export interface Viewport {
+  width: number
+  height: number
+  dpr: number
+}
+
+/**
+ * Dependencies for `capturePage`. The background wiring (src/background/index.ts)
+ * implements these with real Chrome APIs:
+ * - sendToTab   → chrome.tabs.sendMessage
+ * - captureTab  → chrome.tabs.captureVisibleTab(windowId, { format: 'png' })
+ * - checkSelectors → chrome.scripting.executeScript mapping selector → boolean
+ * - now         → () => new Date().toISOString()
+ */
+export interface CaptureDeps {
+  sendToTab: (tabId: number, msg: { kind: 'HIDE_CHROME' | 'SHOW_CHROME' }) => Promise<void>
+  captureTab: (tabId: number) => Promise<string>
+  checkSelectors: (
+    tabId: number,
+    selectors: { id: string; selector: string }[],
+  ) => Promise<Record<string, boolean>>
+  now: () => string
+}
+
+const RESTRICTED_SCHEME = /^(chrome|chrome-extension|edge|about|devtools):/
+
+/** True for pages the extension cannot annotate (browser-internal pages, web store). */
+export function isRestrictedUrl(url: string): boolean {
+  if (RESTRICTED_SCHEME.test(url)) return true
+  try {
+    return new URL(url).hostname === 'chromewebstore.google.com'
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Capture flow: hide the overlay chrome, screenshot the tab, restore the
+ * overlay (always — even if the screenshot throws), then re-verify element
+ * selectors and stamp screenshot / captured_at / viewport onto the page entry.
+ */
+export async function capturePage(
+  tabId: number,
+  page: PageEntry,
+  viewport: Viewport,
+  deps: CaptureDeps,
+): Promise<void> {
+  await deps.sendToTab(tabId, { kind: 'HIDE_CHROME' })
+  let screenshot: string
+  try {
+    screenshot = await deps.captureTab(tabId)
+  } finally {
+    await deps.sendToTab(tabId, { kind: 'SHOW_CHROME' })
+  }
+
+  const resolves = await deps.checkSelectors(
+    tabId,
+    page.elements.map((el) => ({ id: el.id, selector: el.selector })),
+  )
+  for (const el of page.elements) {
+    if (resolves[el.id] === false) el.stale = true
+  }
+
+  page.screenshot = screenshot
+  page.captured_at = deps.now()
+  page.viewport = viewport
+}
