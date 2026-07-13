@@ -25,6 +25,28 @@ describe('session store', () => {
     expect(await loadSession()).toBeNull()
   })
 
+  it('quarantines a corrupt session and returns null', async () => {
+    const garbage = 'not-a-session'
+    await chrome.storage.local.set({ session: garbage })
+    expect(await loadSession()).toBeNull()
+    const { session_corrupt_backup: backup } =
+      await chrome.storage.local.get('session_corrupt_backup')
+    expect(backup).toBe(garbage)
+    // The poisoned key is cleared so the next icon click starts fresh.
+    const { session } = await chrome.storage.local.get('session')
+    expect(session).toBeUndefined()
+  })
+
+  it('loads a structurally valid session unchanged', async () => {
+    const s = await createSession()
+    const loaded = await loadSession()
+    expect(loaded?.id).toBe(s.id)
+    // No spurious quarantine for a valid session.
+    const { session_corrupt_backup: backup } =
+      await chrome.storage.local.get('session_corrupt_backup')
+    expect(backup).toBeUndefined()
+  })
+
   it('ensurePageEntry creates one entry per url visit and numbers pages', () => {
     const s = { id: 'x', created_at: '', status: 'active' as const, pages: [] }
     const p1 = ensurePageEntry(s, 'https://a.com/', 'A')

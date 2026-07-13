@@ -1,5 +1,5 @@
 // src/content/modes/text.ts
-import type { Note } from '../../shared/types'
+import type { BBox, Note } from '../../shared/types'
 import { viewportToDoc, type Point } from '../../shared/coords'
 
 export interface TextDeps {
@@ -8,6 +8,12 @@ export interface TextDeps {
   nextId: () => string
   /** Returns the pinned element id under the viewport point, or null. */
   findPinnedAt: (vx: number, vy: number) => string | null
+  /**
+   * Optional: resolve the document-space bbox for a pinned element id, used to
+   * position element-attached notes beside their element. When absent or it
+   * returns null, attached notes fall back to the layer's default flow.
+   */
+  getElementBbox?: (elementId: string) => BBox | null
   annotationLayer: HTMLElement
 }
 
@@ -147,9 +153,17 @@ export class TextController {
       // Floating note: absolute in document space inside the annotation layer.
       box.style.left = `${note.anchor.x}px`
       box.style.top = `${note.anchor.y}px`
+    } else if (note.attached_to && this.deps.getElementBbox) {
+      // Element-attached note: sit it just to the right of the element's
+      // document-space bbox (same coordinate space the annotation layer uses).
+      const bbox = this.deps.getElementBbox(note.attached_to)
+      if (bbox) {
+        box.style.left = `${bbox.x + bbox.w + 8}px`
+        box.style.top = `${bbox.y}px`
+      }
     }
-    // Element-attached notes are positioned adjacent to the element badge by
-    // the select-mode renderer later; the data-attached-to attribute is the hook.
+    // Without a resolvable bbox (no dep, or element gone) the note keeps the
+    // layer's default flow; the data-attached-to attribute remains the hook.
 
     const badge = document.createElement('span')
     badge.className = 'annotate-note-badge'

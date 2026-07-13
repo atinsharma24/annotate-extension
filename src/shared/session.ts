@@ -2,6 +2,32 @@
 import type { Session, PageEntry } from './types'
 
 const KEY = 'session'
+const CORRUPT_BACKUP_KEY = 'session_corrupt_backup'
+
+/**
+ * Minimal structural validation of a persisted session. Guards against a
+ * corrupted / partially-written storage value being blind-cast into the app
+ * (design §5). Deep field validation is intentionally shallow — enough to trust
+ * the shape the rest of the code indexes into.
+ */
+function isValidSession(v: unknown): v is Session {
+  if (typeof v !== 'object' || v === null) return false
+  const s = v as Record<string, unknown>
+  if (typeof s.id !== 'string') return false
+  if (typeof s.created_at !== 'string') return false
+  if (s.status !== 'active' && s.status !== 'publishing') return false
+  if (!Array.isArray(s.pages)) return false
+  for (const p of s.pages) {
+    if (typeof p !== 'object' || p === null) return false
+    const pe = p as Record<string, unknown>
+    if (typeof pe.page_id !== 'string') return false
+    if (typeof pe.url !== 'string') return false
+    if (!Array.isArray(pe.elements)) return false
+    if (!Array.isArray(pe.drawings)) return false
+    if (!Array.isArray(pe.notes)) return false
+  }
+  return true
+}
 
 export async function createSession(): Promise<Session> {
   const s: Session = {
@@ -16,7 +42,20 @@ export async function createSession(): Promise<Session> {
 
 export async function loadSession(): Promise<Session | null> {
   const { [KEY]: s } = await chrome.storage.local.get(KEY)
-  return (s as Session | undefined) ?? null
+  if (s === undefined || s === null) return null
+  if (!isValidSession(s)) {
+    // Corruption guard: quarantine the raw value for manual recovery, drop the
+    // poisoned key, and degrade gracefully — the next icon click starts fresh.
+    try {
+      await chrome.storage.local.set({ [CORRUPT_BACKUP_KEY]: s })
+    } catch {
+      // Best-effort backup; proceed with removal regardless.
+    }
+    await chrome.storage.local.remove(KEY)
+    console.warn('[annotate] corrupt session discarded; raw value backed up to', CORRUPT_BACKUP_KEY)
+    return null
+  }
+  return s
 }
 
 export async function saveSession(s: Session): Promise<void> {

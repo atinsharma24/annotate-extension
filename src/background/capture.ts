@@ -29,15 +29,22 @@ export interface CaptureDeps {
   now: () => string
 }
 
-const RESTRICTED_SCHEME = /^(chrome|chrome-extension|edge|about|devtools):/
-
-/** True for pages the extension cannot annotate (browser-internal pages, web store). */
+/**
+ * True for pages the extension cannot annotate. Allowlist model (design §5):
+ * a page is restricted UNLESS it is served over http/https — this rejects
+ * file://, chrome://, chrome-extension://, about:, devtools:, data:, and any
+ * other non-web scheme (which would otherwise spawn orphan sessions). The
+ * Chrome Web Store is additionally excluded even though it is https, because
+ * extensions cannot script it.
+ */
 export function isRestrictedUrl(url: string): boolean {
-  if (RESTRICTED_SCHEME.test(url)) return true
   try {
-    return new URL(url).hostname === 'chromewebstore.google.com'
+    const u = new URL(url)
+    if (u.hostname === 'chromewebstore.google.com') return true
+    return u.protocol !== 'http:' && u.protocol !== 'https:'
   } catch {
-    return false
+    // Unparseable URL → treat as restricted rather than risk an orphan session.
+    return true
   }
 }
 

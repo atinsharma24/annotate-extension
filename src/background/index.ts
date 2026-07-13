@@ -68,9 +68,26 @@ chrome.action.onClicked.addListener((tab) => {
  * errors propagate to the caller (the icon-click wrapper swallows them).
  */
 async function startAnnotatingTab(tabId: number): Promise<void> {
-  if (!(await loadSession())) await createSession()
+  const hadSession = Boolean(await loadSession())
+  if (!hadSession) await createSession()
   await addAnnotatingTab(tabId)
-  await injectContentScript(tabId)
+  try {
+    await injectContentScript(tabId)
+  } catch (err) {
+    // Injection failed (CSP-locked page, navigation race, non-scriptable URL).
+    // If we just created a fresh, still-empty session for this attempt, don't
+    // leave an orphan behind — discard it, untrack the tab, and flag the icon.
+    const session = await loadSession()
+    if (!hadSession && session && session.pages.length === 0) {
+      await discardSession()
+      await removeAnnotatingTab(tabId)
+      await chrome.action.setBadgeText({ text: '✕', tabId })
+      setTimeout(() => {
+        void chrome.action.setBadgeText({ text: '', tabId })
+      }, 3000)
+    }
+    throw err
+  }
 }
 
 async function handleIconClick(tab: chrome.tabs.Tab): Promise<void> {

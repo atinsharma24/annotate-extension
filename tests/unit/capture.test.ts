@@ -4,7 +4,8 @@ import { isRestrictedUrl, capturePage } from '../../src/background/capture'
 
 describe('isRestrictedUrl', () => {
   it.each(['chrome://extensions', 'chrome-extension://abc/x.html',
-           'https://chromewebstore.google.com/detail/x', 'about:blank', 'edge://settings'])(
+           'https://chromewebstore.google.com/detail/x', 'about:blank', 'edge://settings',
+           'file:///Users/x/page.html'])(
     'rejects %s', (u) => expect(isRestrictedUrl(u)).toBe(true))
   it.each(['https://app.example.com/pricing', 'http://localhost:3000/'])(
     'allows %s', (u) => expect(isRestrictedUrl(u)).toBe(false))

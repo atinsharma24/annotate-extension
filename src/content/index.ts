@@ -48,7 +48,12 @@ async function main(): Promise<void> {
     const notes = ps.page.notes.length
     const drawings = ps.page.drawings.length
     const pageNum = ps.session.pages.indexOf(ps.page) + 1
-    el.textContent = `${pins} pins · ${notes} notes · ${drawings} drawings · page ${pageNum}`
+    let text = `${pins} pins · ${notes} notes · ${drawings} drawings · page ${pageNum}`
+    // Soft cap hint (design §5): sessions past ~30 pages get sluggish; nudge the
+    // user without blocking them.
+    const pageCount = ps.session.pages.length
+    if (pageCount >= 30) text += ` · Large session (${pageCount} pages)`
+    el.textContent = text
   }
 
   function flashStatus(text: string): void {
@@ -138,6 +143,7 @@ async function main(): Promise<void> {
     },
     nextId: () => ps.nextId('N'),
     findPinnedAt: (vx, vy) => selectController.findPinnedAt(vx, vy),
+    getElementBbox: (id) => ps.page.elements.find((e) => e.id === id)?.bbox_document ?? null,
     annotationLayer: layer,
   })
 
