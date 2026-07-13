@@ -5,6 +5,13 @@ import { docToViewport } from '../../shared/coords'
 
 const OVERLAY_SELECTOR = '[data-annotate-root]'
 
+/** Accent used for the hover highlight (DevTools blue). */
+const ACCENT = '#4c9ffe'
+
+/** Pointer must travel this far (px) before we retarget to a *different*
+ *  deepest element — kills parent/child flicker on boundary pixels. */
+export const HYSTERESIS_PX = 4
+
 export interface SelectDeps {
   getPinned: () => PinnedElement[]
   addPinned: (e: PinnedElement) => void
@@ -13,10 +20,23 @@ export interface SelectDeps {
   annotationLayer: HTMLElement
 }
 
+interface Point {
+  x: number
+  y: number
+}
+
 /**
  * Element select mode: hover shows a DevTools-style highlight + tooltip, click
  * pins the element (captureElement → persistent outline + numbered badge). A
  * second click on a pinned element toggles it off; badge click also unpins.
+ *
+ * DOM-tree walking (v1.5): while hovering, the deepest element under the cursor
+ * seeds a path array (deepest → root). Wheel-up / ArrowUp walks toward the root
+ * (parent); wheel-down / ArrowDown walks back toward the deepest child. The
+ * highlight, tooltip AND the pin all follow the WALKED target, not the deepest
+ * one — so pinning a hard-to-hover container is a scroll away. Retargeting to a
+ * new deepest element uses a 4px hysteresis (shouldRetarget) so a pixel of jitter
+ * on a parent/child boundary doesn't flip the selection.
  *
  * Pins render at the element's DOCUMENT bbox inside the annotation layer (which
  * is absolutely positioned in document space), so they stay glued to content on
@@ -33,7 +53,17 @@ export class SelectController {
   private pins = new Map<Element, string>()
   private attached = false
   private rafPending = false
-  private lastPointer: { x: number; y: number } | null = null
+  private lastPointer: Point | null = null
+
+  // --- DOM-walk state ------------------------------------------------------
+  /** Deepest → root chain built from the current deepest element. */
+  private path: Element[] = []
+  /** Index into `path`: 0 = deepest, higher = toward the root. */
+  private pathIndex = 0
+  /** The deepest element the current path was built from (retarget anchor). */
+  private deepestEl: Element | null = null
+  /** Pointer position at the last retarget (hysteresis reference). */
+  private lastRetargetPoint: Point | null = null
 
   constructor(deps: SelectDeps, surface?: HTMLElement) {
     this.deps = deps
@@ -67,6 +97,12 @@ export class SelectController {
     this.renderPin(pin)
   }
 
+  /** Pin the currently-walked target (what the highlight is showing). */
+  pinCurrent(): void {
+    const target = this.currentTarget()
+    if (target) this.pinElement(target)
+  }
+
   /** Remove a pin by id: from the store, the element map, and the DOM. */
   private unpin(id: string): void {
     this.deps.removePinned(id)
@@ -80,12 +116,79 @@ export class SelectController {
     }
   }
 
-  // --- hover inspect -------------------------------------------------------
+  // --- hover inspect + DOM walk --------------------------------------------
 
-  /** Highlight + tooltip for the element under the cursor. */
+  /** The element the highlight currently points at (walked target). */
+  currentTarget(): Element | null {
+    return this.path[this.pathIndex] ?? this.deepestEl
+  }
+
+  /** Deepest → root path from the current hover (read-only for tests). */
+  get hoverPath(): Element[] {
+    return this.path
+  }
+
+  /** Index into hoverPath of the walked target (0 = deepest). */
+  get walkIndex(): number {
+    return this.pathIndex
+  }
+
+  /**
+   * Highlight + tooltip for `el`, seeding a fresh deepest→root walk path. The
+   * highlight then tracks the walked target (initially `el` itself).
+   */
   hover(el: Element): void {
+    if (isOverlayNode(el)) {
+      this.clearHover()
+      this.resetWalk()
+      return
+    }
+    this.buildPath(el)
+    this.renderHighlight()
+  }
+
+  /** Walk one step toward the root (parent). No-op at the top. */
+  walkUp(): void {
+    if (this.pathIndex < this.path.length - 1) {
+      this.pathIndex++
+      this.renderHighlight()
+    }
+  }
+
+  /** Walk one step back toward the deepest child. No-op at the bottom. */
+  walkDown(): void {
+    if (this.pathIndex > 0) {
+      this.pathIndex--
+      this.renderHighlight()
+    }
+  }
+
+  /** Build the deepest→root chain from `el`, resetting the walk index. */
+  private buildPath(el: Element): void {
+    const path: Element[] = []
+    let cur: Element | null = el
+    // Walk up parentElement, stopping at the document root or the overlay host.
+    while (cur && !isOverlayNode(cur)) {
+      path.push(cur)
+      cur = cur.parentElement
+    }
+    this.path = path
+    this.pathIndex = 0
+    this.deepestEl = el
+  }
+
+  private resetWalk(): void {
+    this.path = []
+    this.pathIndex = 0
+    this.deepestEl = null
+    this.lastRetargetPoint = null
+  }
+
+  /** Render the highlight box + tooltip for the walked target. */
+  private renderHighlight(): void {
     this.clearHover()
-    if (isOverlayNode(el)) return
+    const el = this.currentTarget()
+    if (!el || isOverlayNode(el)) return
 
     const rect = el.getBoundingClientRect()
     const scroll = currentScroll()
@@ -100,25 +203,38 @@ export class SelectController {
       width: `${rect.width}px`,
       height: `${rect.height}px`,
       boxSizing: 'border-box',
-      border: '1px solid #4c9ffe',
-      background: 'rgba(76, 159, 254, 0.15)',
+      // Thick accent outline + a 1px white halo so it reads on any background.
+      border: `2px solid ${ACCENT}`,
+      boxShadow: '0 0 0 1px rgba(255, 255, 255, 0.9)',
+      background: 'rgba(76, 159, 254, 0.08)',
+      borderRadius: '1px',
       pointerEvents: 'none',
       zIndex: '2147483640',
     })
 
     const tip = document.createElement('div')
     tip.setAttribute('data-annotate-hover', '')
-    tip.textContent = `${describe(el)}  ${Math.round(rect.width)}×${Math.round(rect.height)}`
+    tip.textContent = `${describe(el)}  ${Math.round(rect.width)} × ${Math.round(rect.height)} px`
+    // Position above the element; drop below when there's no room above.
+    const gap = 6
+    const tipH = 22
+    let tipTop = doc.y - tipH - gap
+    if (tipTop < scroll.y + 2) tipTop = doc.y + rect.height + gap
     Object.assign(tip.style, {
       position: 'absolute',
       left: `${doc.x}px`,
-      top: `${Math.max(doc.y - 22, 0)}px`,
-      padding: '2px 6px',
-      borderRadius: '3px',
-      background: 'rgba(24, 24, 28, 0.94)',
-      color: '#e8e8ec',
-      font: "11px/1.4 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+      top: `${tipTop}px`,
+      maxWidth: '90vw',
+      padding: '3px 8px',
+      borderRadius: '4px',
+      background: 'rgba(20, 20, 24, 0.96)',
+      color: '#f4f4f7',
+      border: '1px solid rgba(255, 255, 255, 0.14)',
+      boxShadow: '0 2px 8px rgba(0, 0, 0, 0.4)',
+      font: "600 12px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
       whiteSpace: 'nowrap',
+      overflow: 'hidden',
+      textOverflow: 'ellipsis',
       pointerEvents: 'none',
       zIndex: '2147483641',
     })
@@ -226,7 +342,12 @@ export class SelectController {
 
   // --- event wiring --------------------------------------------------------
 
-  /** Bind hover (rAF-throttled pointermove) + click (capture) to the surface. */
+  /**
+   * Bind hover (rAF-throttled pointermove) + click (capture) + the DOM-walk
+   * inputs (wheel / ArrowUp / ArrowDown) to the surface. The surface is only the
+   * event target while in select mode (it's display:none / pointer-events:none
+   * otherwise, per index.ts), so binding here is implicitly "select mode only".
+   */
   attach(surface?: HTMLElement): void {
     // Guard BEFORE any surface reassignment: a new surface passed while already
     // attached must not rebind listeners onto the wrong element.
@@ -234,8 +355,15 @@ export class SelectController {
     if (surface) this.surface = surface
     if (!this.surface) return
     this.attached = true
+    // Make the surface focusable so ArrowUp/ArrowDown land on it (keydown needs
+    // a focused target); we focus it on hover below.
+    if (this.surface.tabIndex < 0) this.surface.tabIndex = -1
+    this.surface.style.outline = 'none'
     this.surface.addEventListener('pointermove', this.onPointerMove)
     this.surface.addEventListener('click', this.onClick, true)
+    // passive:false so preventDefault stops the page scrolling while we walk.
+    this.surface.addEventListener('wheel', this.onWheel, { passive: false })
+    this.surface.addEventListener('keydown', this.onKeyDown)
   }
 
   detach(): void {
@@ -243,37 +371,126 @@ export class SelectController {
     this.attached = false
     this.surface.removeEventListener('pointermove', this.onPointerMove)
     this.surface.removeEventListener('click', this.onClick, true)
+    this.surface.removeEventListener('wheel', this.onWheel)
+    this.surface.removeEventListener('keydown', this.onKeyDown)
     this.lastPointer = null
+    this.resetWalk()
     this.clearHover()
   }
 
   private onPointerMove = (e: PointerEvent): void => {
     this.lastPointer = { x: e.clientX, y: e.clientY }
+    // Pull keyboard focus onto the surface so Arrow keys reach onKeyDown. Cheap
+    // and idempotent; only runs while the (select-mode) surface is the target.
+    this.focusSurface()
     if (this.rafPending) return
     this.rafPending = true
     const run = (): void => {
       this.rafPending = false
       const p = this.lastPointer
       if (!p) return
-      const el = pickElement(p.x, p.y)
-      if (el) this.hover(el)
-      else this.clearHover()
+      const candidate = pickElement(p.x, p.y)
+      if (!candidate) {
+        this.clearHover()
+        this.resetWalk()
+        return
+      }
+      // Hysteresis: only rebuild the path when the deepest element genuinely
+      // changed AND the pointer moved far enough — kills boundary flicker.
+      if (shouldRetarget(this.deepestEl, candidate, this.lastRetargetPoint, p)) {
+        this.buildPath(candidate)
+        this.lastRetargetPoint = p
+        this.renderHighlight()
+      }
+      // else: same element (or within hysteresis) — keep the walked target and
+      // its highlight exactly where they are.
     }
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run)
     else run()
   }
 
   private onClick = (e: MouseEvent): void => {
-    const el = pickElement(e.clientX, e.clientY)
-    if (!el) return
     // Stop the page from acting on the click (e.g. link navigation).
     e.preventDefault()
     e.stopPropagation()
-    this.pinElement(el)
+    // Pin the WALKED target; fall back to a fresh hit-test if we have no path.
+    const target = this.currentTarget() ?? pickElement(e.clientX, e.clientY)
+    if (target) this.pinElement(target)
+  }
+
+  private onWheel = (e: WheelEvent): void => {
+    // Stop the page scrolling — the wheel drives the tree walk in select mode.
+    e.preventDefault()
+    if (this.path.length === 0) return
+    if (e.deltaY < 0) this.walkUp() // wheel up → parent
+    else if (e.deltaY > 0) this.walkDown() // wheel down → back toward deepest
+  }
+
+  private onKeyDown = (e: KeyboardEvent): void => {
+    if (this.isTypingContext(e)) return
+    if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      this.walkUp()
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      this.walkDown()
+    }
+  }
+
+  /** Focus the surface (best-effort) so it receives keydown. */
+  private focusSurface(): void {
+    const s = this.surface
+    if (!s || typeof s.focus !== 'function') return
+    if (this.rootActiveElement() === s) return
+    try {
+      s.focus({ preventScroll: true })
+    } catch {
+      // focus() options unsupported in some engines — ignore.
+    }
+  }
+
+  /** activeElement of the surface's root (shadow root or document). */
+  private rootActiveElement(): Element | null {
+    const root = this.surface?.getRootNode?.()
+    if (root && 'activeElement' in (root as ShadowRoot | Document)) {
+      return (root as ShadowRoot | Document).activeElement
+    }
+    return null
+  }
+
+  /** True when a keystroke is going into a text field (page or shadow). */
+  private isTypingContext(e: KeyboardEvent): boolean {
+    const lt = e.target as HTMLElement | null
+    if (lt && (lt.tagName === 'TEXTAREA' || lt.tagName === 'INPUT' || lt.isContentEditable)) {
+      return true
+    }
+    const st = this.rootActiveElement() as HTMLElement | null
+    return !!(st && (st.tagName === 'TEXTAREA' || st.tagName === 'INPUT' || st.isContentEditable))
   }
 }
 
 // --- helpers ---------------------------------------------------------------
+
+/**
+ * Hysteresis decision for the hover retarget. Retarget to `candidate` only when
+ * it is a *different* deepest element than `current` AND the pointer has moved
+ * at least HYSTERESIS_PX since the last retarget (or there's no reference yet).
+ * Pure + exported so the boundary-flicker logic is unit-testable headless.
+ */
+export function shouldRetarget(
+  current: Element | null,
+  candidate: Element | null,
+  lastRetargetPoint: Point | null,
+  point: Point,
+  threshold = HYSTERESIS_PX,
+): boolean {
+  if (!candidate) return false
+  if (candidate === current) return false
+  if (!lastRetargetPoint) return true
+  const dx = point.x - lastRetargetPoint.x
+  const dy = point.y - lastRetargetPoint.y
+  return Math.hypot(dx, dy) >= threshold
+}
 
 function isOverlayNode(el: Element): boolean {
   return !!el.closest(OVERLAY_SELECTOR)

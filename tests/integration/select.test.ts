@@ -1,6 +1,6 @@
 // tests/integration/select.test.ts
 import { describe, it, expect, beforeEach } from 'vitest'
-import { SelectController } from '../../src/content/modes/select'
+import { SelectController, shouldRetarget } from '../../src/content/modes/select'
 import type { PinnedElement } from '../../src/shared/types'
 
 describe('SelectController', () => {
@@ -50,5 +50,122 @@ describe('SelectController', () => {
     ctl2.renderAll()
     ctl2.pinElement(el) // must TOGGLE-UNPIN, not duplicate
     expect(pinned).toHaveLength(0)
+  })
+})
+
+describe('SelectController — DOM-tree walking', () => {
+  let pinned: PinnedElement[]
+  let ctl: SelectController
+  let btn: Element, mid: Element, outer: Element
+  beforeEach(() => {
+    document.body.innerHTML = `
+      <section id="outer"><div id="mid"><button id="cta">Go</button></div></section>
+      <div data-annotate-root></div>`
+    pinned = []
+    ctl = new SelectController({
+      getPinned: () => pinned,
+      addPinned: (e) => pinned.push(e),
+      removePinned: (id) => { pinned = pinned.filter((p) => p.id !== id) },
+      nextId: () => `E${pinned.length + 1}`,
+      annotationLayer: document.createElement('div'),
+    })
+    btn = document.querySelector('#cta')!
+    mid = document.querySelector('#mid')!
+    outer = document.querySelector('#outer')!
+  })
+
+  it('hover seeds a deepest→root path with the hovered element first', () => {
+    ctl.hover(btn)
+    const path = ctl.hoverPath
+    expect(path[0]).toBe(btn) // deepest first
+    expect(path).toContain(mid)
+    expect(path).toContain(outer)
+    expect(path[path.length - 1]).toBe(document.documentElement) // root last
+    expect(ctl.currentTarget()).toBe(btn)
+    expect(ctl.walkIndex).toBe(0)
+  })
+
+  it('the hover path never includes overlay nodes', () => {
+    ctl.hover(btn)
+    expect(ctl.hoverPath.some((el) => el.closest('[data-annotate-root]'))).toBe(false)
+  })
+
+  it('walkUp retargets toward the root; walkDown back toward the deepest', () => {
+    ctl.hover(btn)
+    expect(ctl.currentTarget()).toBe(btn)
+    ctl.walkUp()
+    expect(ctl.currentTarget()).toBe(mid)
+    ctl.walkUp()
+    expect(ctl.currentTarget()).toBe(outer)
+    ctl.walkDown()
+    expect(ctl.currentTarget()).toBe(mid)
+  })
+
+  it('walkDown is clamped at the deepest and walkUp at the root', () => {
+    ctl.hover(btn)
+    ctl.walkDown() // already deepest — no-op
+    expect(ctl.currentTarget()).toBe(btn)
+    for (let i = 0; i < 20; i++) ctl.walkUp() // saturate at the root
+    expect(ctl.currentTarget()).toBe(document.documentElement)
+  })
+
+  it('pinCurrent pins the WALKED target, not the deepest hovered element', () => {
+    ctl.hover(btn)
+    ctl.walkUp() // now targeting #mid
+    ctl.pinCurrent()
+    expect(pinned).toHaveLength(1)
+    expect(pinned[0]).toMatchObject({ selector: '#mid', element_id: 'mid' })
+  })
+
+  it('hovering a different deepest element rebuilds the path from scratch', () => {
+    ctl.hover(btn)
+    ctl.walkUp()
+    ctl.walkUp() // walked up to #outer
+    expect(ctl.currentTarget()).toBe(outer)
+    // Move to a brand-new deepest element → index resets to 0.
+    const other = document.createElement('a')
+    other.id = 'link'
+    document.body.appendChild(other)
+    ctl.hover(other)
+    expect(ctl.walkIndex).toBe(0)
+    expect(ctl.currentTarget()).toBe(other)
+    expect(ctl.hoverPath[0]).toBe(other)
+  })
+
+  it('hovering an overlay node clears the walk', () => {
+    ctl.hover(btn)
+    ctl.hover(document.querySelector('[data-annotate-root]')!)
+    expect(ctl.hoverPath).toHaveLength(0)
+    expect(ctl.currentTarget()).toBeNull()
+  })
+})
+
+describe('shouldRetarget (hover hysteresis)', () => {
+  const a = document.createElement('div')
+  const b = document.createElement('span')
+
+  it('never retargets to the same element', () => {
+    expect(shouldRetarget(a, a, null, { x: 100, y: 100 })).toBe(false)
+  })
+
+  it('retargets to a different element when there is no prior reference point', () => {
+    expect(shouldRetarget(a, b, null, { x: 5, y: 5 })).toBe(true)
+  })
+
+  it('retargets from nothing to a first element', () => {
+    expect(shouldRetarget(null, a, null, { x: 0, y: 0 })).toBe(true)
+  })
+
+  it('holds the current target within the 4px hysteresis band', () => {
+    // moved ~2.83px (< 4) → keep current even though the element differs
+    expect(shouldRetarget(a, b, { x: 0, y: 0 }, { x: 2, y: 2 })).toBe(false)
+  })
+
+  it('retargets once the pointer has moved at least 4px', () => {
+    expect(shouldRetarget(a, b, { x: 0, y: 0 }, { x: 4, y: 0 })).toBe(true)
+  })
+
+  it('a null candidate never retargets', () => {
+    expect(shouldRetarget(a, null, null, { x: 50, y: 50 })).toBe(false)
   })
 })

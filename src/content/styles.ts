@@ -38,8 +38,8 @@ export const OVERLAY_CSS = `
   z-index: 2147483647;
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 6px 10px;
+  gap: 6px;
+  padding: 7px 12px;
   border-radius: 999px;
   background: rgba(24, 24, 28, 0.94);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.08);
@@ -54,15 +54,21 @@ export const OVERLAY_CSS = `
   appearance: none;
   border: none;
   margin: 0;
-  padding: 6px 9px;
+  min-width: 32px;
+  height: 32px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border-radius: 999px;
   background: transparent;
   color: #e8e8ec;
   font: inherit;
-  font-size: 14px;
+  font-size: 17px;
+  line-height: 1;
   cursor: pointer;
   position: relative;
-  transition: background-color 120ms ease;
+  transition: background-color 120ms ease, box-shadow 120ms ease;
 }
 .annotate-toolbar button:hover {
   background: rgba(255, 255, 255, 0.12);
@@ -71,20 +77,28 @@ export const OVERLAY_CSS = `
   background: rgba(255, 255, 255, 0.2);
 }
 
-/* Active mode button, driven by [data-mode] on the toolbar. */
+/* Active mode button, driven by [data-mode] on the toolbar. Accent chip +
+   subtle ring so the current mode reads at a glance (not just a color swap). */
 .annotate-toolbar[data-mode='browse'] button[data-mode='browse'],
 .annotate-toolbar[data-mode='draw'] button[data-mode='draw'],
 .annotate-toolbar[data-mode='select'] button[data-mode='select'],
 .annotate-toolbar[data-mode='text'] button[data-mode='text'] {
   background: #4463f0;
   color: #ffffff;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.25), 0 2px 6px rgba(68, 99, 240, 0.5);
+}
+.annotate-toolbar[data-mode='browse'] button[data-mode='browse']:hover,
+.annotate-toolbar[data-mode='draw'] button[data-mode='draw']:hover,
+.annotate-toolbar[data-mode='select'] button[data-mode='select']:hover,
+.annotate-toolbar[data-mode='text'] button[data-mode='text']:hover {
+  background: #3a56d6;
 }
 
 .annotate-sep {
   width: 1px;
-  height: 18px;
-  margin: 0 4px;
-  background: rgba(255, 255, 255, 0.16);
+  height: 22px;
+  margin: 0 5px;
+  background: rgba(255, 255, 255, 0.24);
   flex: none;
 }
 
@@ -92,19 +106,19 @@ export const OVERLAY_CSS = `
 .annotate-tools {
   display: none;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
   margin: 0 2px;
 }
 .annotate-toolbar[data-mode='draw'] .annotate-tools {
   display: flex;
 }
 .annotate-toolbar .annotate-tool {
-  font-size: 15px;
-  padding: 5px 7px;
+  font-size: 16px;
 }
 .annotate-toolbar .annotate-tool[data-active] {
   background: #4463f0;
   color: #ffffff;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.25), 0 2px 6px rgba(68, 99, 240, 0.5);
 }
 
 /* --- Color swatches: only shown while drawing. --- */
@@ -118,24 +132,29 @@ export const OVERLAY_CSS = `
   display: flex;
 }
 .annotate-toolbar .annotate-swatch {
-  width: 16px;
-  height: 16px;
+  min-width: 20px;
+  width: 20px;
+  height: 20px;
   padding: 0;
   border-radius: 50%;
   border: 2px solid transparent;
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.25);
 }
+.annotate-toolbar .annotate-swatch:hover {
+  background: transparent;
+}
 .annotate-toolbar .annotate-swatch[aria-pressed='true'] {
   border-color: #ffffff;
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.5), 0 0 0 3px #ffffff;
 }
 
 /* --- Status / annotation counter --- */
 .annotate-status {
   margin-left: 4px;
-  padding: 0 6px;
+  padding: 0 8px;
   font-size: 12px;
-  color: #9a9aa3;
+  line-height: 1.3;
+  color: #b6b6bf;
   white-space: nowrap;
 }
 
@@ -312,10 +331,10 @@ export const OVERLAY_CSS = `
 [data-tip]::after {
   content: attr(data-tip);
   position: absolute;
-  top: calc(100% + 6px);
+  top: calc(100% + 8px);
   left: 50%;
   transform: translateX(-50%);
-  padding: 4px 8px;
+  padding: 5px 9px;
   border-radius: 6px;
   background: rgba(24, 24, 28, 0.96);
   color: #ffffff;
@@ -330,8 +349,30 @@ export const OVERLAY_CSS = `
   transition: opacity 120ms ease 350ms;
   z-index: 2147483647;
 }
-[data-tip]:hover::after {
+/* Small arrow pointing up at the button, above the tooltip chip. */
+[data-tip]::before {
+  content: '';
+  position: absolute;
+  top: calc(100% + 3px);
+  left: 50%;
+  transform: translateX(-50%);
+  border: 5px solid transparent;
+  border-bottom-color: rgba(24, 24, 28, 0.96);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 120ms ease 350ms;
+  z-index: 2147483647;
+}
+[data-tip]:hover::after,
+[data-tip]:hover::before {
   opacity: 1;
+}
+/* The minimized dot's tooltip points DOWN, so flip its arrow to the bottom. */
+.annotate-dot[data-tip]::before {
+  top: auto;
+  bottom: calc(100% + 3px);
+  border-bottom-color: transparent;
+  border-top-color: rgba(24, 24, 28, 0.96);
 }
 
 /* ===================================================================
@@ -342,8 +383,8 @@ export const OVERLAY_CSS = `
   position: fixed;
   right: 16px;
   bottom: 16px;
-  width: 36px;
-  height: 36px;
+  width: 40px;
+  height: 40px;
   padding: 0;
   border: none;
   border-radius: 50%;
@@ -351,7 +392,7 @@ export const OVERLAY_CSS = `
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.08);
   color: #e8e8ec;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   line-height: 1;
   cursor: pointer;
@@ -359,10 +400,22 @@ export const OVERLAY_CSS = `
   display: flex;
   align-items: center;
   justify-content: center;
+  animation: annotate-dot-pulse 2.4s ease-out infinite;
+}
+.annotate-dot:hover {
+  animation-play-state: paused;
+}
+@keyframes annotate-dot-pulse {
+  0% { box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.08), 0 0 0 0 rgba(68, 99, 240, 0.5); }
+  70% { box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.08), 0 0 0 10px rgba(68, 99, 240, 0); }
+  100% { box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.08), 0 0 0 0 rgba(68, 99, 240, 0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .annotate-dot { animation: none; }
 }
 .annotate-dot::after {
   top: auto;
-  bottom: calc(100% + 6px);
+  bottom: calc(100% + 8px);
 }
 
 /* ===================================================================
