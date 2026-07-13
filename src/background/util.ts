@@ -1,7 +1,7 @@
 // src/background/util.ts
 // Pure helpers for the background service worker, extracted so they are
 // unit-testable without the Chrome runtime (Task 16).
-import type { Session } from '../shared/types'
+import type { PageEntry, Session } from '../shared/types'
 
 /**
  * Publish-time pruning: PageSession creates a page entry eagerly on every
@@ -52,4 +52,48 @@ export function bytesToBase64(bytes: Uint8Array): string {
 /** Wrap zip bytes as a downloadable data-URL (service workers lack `URL.createObjectURL`). */
 export function zipToDataUrl(zip: Uint8Array): string {
   return 'data:application/zip;base64,' + bytesToBase64(zip)
+}
+
+/**
+ * Post-capture merge (background side; the mirror of
+ * PageSession.mergeCaptureFields). Two writers race during a capture: the
+ * content script owns annotations, the background owns the capture fields
+ * (screenshot/captured_at/viewport, elements[].stale). `capturePage` mutates the
+ * page snapshot the background loaded when the capture STARTED, so blindly
+ * saving that snapshot would clobber any annotation the content script's
+ * debounced flush wrote to storage during the capture round-trip.
+ *
+ * So after capture we re-load the session (`fresh` — authoritative for
+ * annotations) and copy ONLY the background-owned fields off `capturedPage` onto
+ * the matching page (by page_id) in `fresh`:
+ *  - screenshot / captured_at / viewport are overwritten wholesale;
+ *  - per element (matched by id) we adopt the captured `stale` flag, deleting it
+ *    when the captured element carries none; elements present only in `fresh`
+ *    (pinned mid-capture, unseen by the capture selector check) keep their state.
+ *
+ * Returns the merged `fresh` session to save, or null when `fresh` is null (the
+ * session was discarded mid-capture) so the caller SKIPS the save rather than
+ * resurrecting a dead session. If no page in `fresh` matches
+ * `capturedPage.page_id`, `fresh` is returned unchanged.
+ */
+export function mergeCaptureIntoSession(
+  fresh: Session | null,
+  capturedPage: PageEntry,
+): Session | null {
+  if (!fresh) return null
+  const target = fresh.pages.find((p) => p.page_id === capturedPage.page_id)
+  if (!target) return fresh
+
+  target.screenshot = capturedPage.screenshot
+  target.captured_at = capturedPage.captured_at
+  target.viewport = capturedPage.viewport
+
+  const capturedEls = new Map(capturedPage.elements.map((e) => [e.id, e]))
+  for (const el of target.elements) {
+    const ce = capturedEls.get(el.id)
+    if (!ce) continue // pinned mid-capture — capture never checked it; keep as-is
+    if (ce.stale === undefined) delete el.stale
+    else el.stale = ce.stale
+  }
+  return fresh
 }

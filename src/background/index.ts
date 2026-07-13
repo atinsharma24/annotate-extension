@@ -12,7 +12,7 @@ import { capturePage, isRestrictedUrl, type CaptureDeps, type Viewport } from '.
 import { buildZip } from './bundle'
 import { createSession, loadSession, saveSession, discardSession } from '../shared/session'
 import type { Msg, MsgResponse } from '../shared/types'
-import { downloadStamp, zipToDataUrl, prunEmptyPages, bytesToBase64 } from './util'
+import { downloadStamp, zipToDataUrl, prunEmptyPages, bytesToBase64, mergeCaptureIntoSession } from './util'
 
 // --- annotating-tabs tracking (chrome.storage.session) ----------------------
 
@@ -41,6 +41,10 @@ async function removeAnnotatingTab(tabId: number): Promise<void> {
 
 async function hasAnnotatingTab(tabId: number): Promise<boolean> {
   return (await getAnnotatingTabs()).includes(tabId)
+}
+
+async function clearAnnotatingTabs(): Promise<void> {
+  await chrome.storage.session.remove(ANNOTATING_KEY)
 }
 
 // --- content-script injection ------------------------------------------------
@@ -126,7 +130,7 @@ chrome.runtime.onMessage.addListener(
           .catch((err) => sendResponse({ ok: false, error: String(err) }))
         return true
       case 'PUBLISH':
-        handlePublish()
+        handlePublish(tabId)
           .then(() => sendResponse({ ok: true }))
           .catch((err) => sendResponse({ ok: false, error: String(err) }))
         return true
@@ -171,7 +175,14 @@ async function handleCapture(
 
     const viewport = await getViewport(tabId)
     await capturePage(tabId, page, viewport, makeCaptureDeps(windowId))
-    await saveSession(session)
+    // capturePage stamped the capture fields onto `page` (a member of the
+    // snapshot loaded above). The user may have added annotations during the
+    // round-trip that the content script flushed to storage; re-load the fresh
+    // (annotation-authoritative) session and merge only the capture fields back
+    // in, so saving here can't clobber those annotations. A null fresh load
+    // means the session was discarded mid-capture — skip the save.
+    const fresh = mergeCaptureIntoSession(await loadSession(), page)
+    if (fresh) await saveSession(fresh)
   } finally {
     capturesInFlight.delete(tabId)
   }
@@ -225,7 +236,7 @@ function makeCaptureDeps(windowId: number | undefined): CaptureDeps {
 
 // --- PUBLISH -----------------------------------------------------------------
 
-async function handlePublish(): Promise<void> {
+async function handlePublish(tabId: number | undefined): Promise<void> {
   const session = await loadSession()
   if (!session || session.pages.length === 0) throw new Error('Nothing to publish')
   // Drop eagerly-created but never-annotated page entries (design §2). Do this
@@ -234,15 +245,35 @@ async function handlePublish(): Promise<void> {
   const pruned = prunEmptyPages(session)
   if (pruned.pages.length === 0) throw new Error('Nothing to publish')
   session.status = 'publishing'
-  pruned.status = 'publishing'
   await saveSession(session)
-  // Uncaptured pages still export (design §3) — annotations are data without pixels.
-  const zip = buildZip(pruned, chrome.runtime.getManifest().version)
-  const stamp = downloadStamp(session.created_at)
-  const url = zipToDataUrl(zip)
-  await chrome.downloads.download({ url, filename: `feedback-session-${stamp}.zip` })
-  // Success only — a failed download throws above and leaves the session intact.
+  try {
+    // Uncaptured pages still export (design §3) — annotations are data without pixels.
+    const zip = buildZip(pruned, chrome.runtime.getManifest().version)
+    const stamp = downloadStamp(session.created_at)
+    const url = zipToDataUrl(zip)
+    await chrome.downloads.download({ url, filename: `feedback-session-${stamp}.zip` })
+  } catch (err) {
+    // Publish failed after we flipped storage to 'publishing' — roll it back to
+    // 'active' so the session never sticks in a terminal-looking state. Best
+    // effort: re-load (annotations may have moved on) and surface the original
+    // publish error regardless of the rollback outcome.
+    try {
+      const current = await loadSession()
+      if (current) {
+        current.status = 'active'
+        await saveSession(current)
+      }
+    } catch {
+      // Swallow: the publish error below is what matters.
+    }
+    throw err
+  }
+  // Success: the session is gone, so no annotating tab should re-inject. Remove
+  // the publishing tab; if publish was triggered without a tab context, clear
+  // the whole set.
   await discardSession()
+  if (tabId !== undefined) await removeAnnotatingTab(tabId)
+  else await clearAnnotatingTabs()
 }
 
 // --- DISCARD -----------------------------------------------------------------

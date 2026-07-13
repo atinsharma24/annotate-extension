@@ -1,6 +1,12 @@
 import { describe, it, expect } from 'vitest'
-import { downloadStamp, bytesToBase64, zipToDataUrl, prunEmptyPages } from '../../src/background/util'
-import type { PageEntry, Session } from '../../src/shared/types'
+import {
+  downloadStamp,
+  bytesToBase64,
+  zipToDataUrl,
+  prunEmptyPages,
+  mergeCaptureIntoSession,
+} from '../../src/background/util'
+import type { PageEntry, PinnedElement, Session } from '../../src/shared/types'
 
 function makePage(id: string, over: Partial<PageEntry> = {}): PageEntry {
   return {
@@ -13,6 +19,22 @@ function makePage(id: string, over: Partial<PageEntry> = {}): PageEntry {
     elements: [],
     drawings: [],
     notes: [],
+    ...over,
+  }
+}
+
+function makeElement(id: string, over: Partial<PinnedElement> = {}): PinnedElement {
+  return {
+    id,
+    selector: 'div',
+    tag: 'div',
+    element_id: null,
+    classes: [],
+    bbox_viewport: { x: 0, y: 0, w: 1, h: 1 },
+    bbox_document: { x: 0, y: 0, w: 1, h: 1 },
+    text_excerpt: '',
+    computed_css: {},
+    parent_layout: {},
     ...over,
   }
 }
@@ -109,5 +131,85 @@ describe('prunEmptyPages', () => {
     const s = makeSession([makePage('page-01'), makePage('page-02', { notes: [{ id: 'N1', attached_to: null, text: 'x' }] })])
     prunEmptyPages(s)
     expect(s.pages).toHaveLength(2)
+  })
+})
+
+describe('mergeCaptureIntoSession', () => {
+  it('keeps annotations added mid-capture alongside the freshly-captured screenshot fields', () => {
+    // capturedPage = the stale snapshot loaded at capture start, stamped by
+    // capturePage with the new screenshot/captured_at/viewport but WITHOUT the
+    // note the user added during the capture round-trip.
+    const capturedPage = makePage('page-01', {
+      screenshot: 'data:image/png;base64,shot',
+      captured_at: '2026-07-13T15:00:00.000Z',
+      viewport: { width: 1440, height: 900, dpr: 2 },
+    })
+    // fresh = re-loaded session (authoritative for annotations): has the note,
+    // but still the pre-capture null screenshot.
+    const fresh = makeSession([
+      makePage('page-01', {
+        notes: [{ id: 'N1', attached_to: null, text: 'added mid-capture' }],
+      }),
+    ])
+
+    const merged = mergeCaptureIntoSession(fresh, capturedPage)
+
+    expect(merged).not.toBeNull()
+    const p = merged!.pages[0]!
+    expect(p.notes).toHaveLength(1)
+    expect(p.notes[0]!.text).toBe('added mid-capture')
+    expect(p.screenshot).toBe('data:image/png;base64,shot')
+    expect(p.captured_at).toBe('2026-07-13T15:00:00.000Z')
+    expect(p.viewport).toEqual({ width: 1440, height: 900, dpr: 2 })
+  })
+
+  it('applies and clears per-element stale flags by id, leaving mid-capture elements untouched', () => {
+    // capture verdict: E1 went stale, E2 re-resolved (no stale prop).
+    const capturedPage = makePage('page-01', {
+      screenshot: 'data:image/png;base64,shot',
+      elements: [makeElement('E1', { stale: true }), makeElement('E2')],
+    })
+    // fresh: E1 was clean, E2 was previously stale, E3 pinned mid-capture (not
+    // seen by the capture selector check).
+    const fresh = makeSession([
+      makePage('page-01', {
+        elements: [makeElement('E1'), makeElement('E2', { stale: true }), makeElement('E3')],
+      }),
+    ])
+
+    const merged = mergeCaptureIntoSession(fresh, capturedPage)!
+    const els = merged.pages[0]!.elements
+
+    expect(els[0]!.stale).toBe(true) // applied
+    expect('stale' in els[1]!).toBe(false) // cleared
+    expect('stale' in els[2]!).toBe(false) // mid-capture element untouched
+    expect(els).toHaveLength(3)
+  })
+
+  it('returns null when the fresh session is null (discarded mid-capture) so the caller skips the save', () => {
+    expect(mergeCaptureIntoSession(null, makePage('page-01', { screenshot: 'x' }))).toBeNull()
+  })
+
+  it('returns the fresh session unchanged when no page matches the captured page_id', () => {
+    const fresh = makeSession([makePage('page-02', { notes: [{ id: 'N1', attached_to: null, text: 'x' }] })])
+    const merged = mergeCaptureIntoSession(fresh, makePage('page-01', { screenshot: 'shot' }))
+    expect(merged).toBe(fresh)
+    expect(merged!.pages.map((p) => p.page_id)).toEqual(['page-02'])
+    expect(merged!.pages[0]!.screenshot).toBeNull()
+  })
+
+  it('does not overwrite fresh annotations on the matched page', () => {
+    const capturedPage = makePage('page-01', {
+      screenshot: 'shot',
+      // stale snapshot: no drawings (they were added after capture began)
+    })
+    const fresh = makeSession([
+      makePage('page-01', {
+        drawings: [{ id: 'D1', type: 'pen', color: '#000', points: [[0, 0]] }],
+      }),
+    ])
+    const merged = mergeCaptureIntoSession(fresh, capturedPage)!
+    expect(merged.pages[0]!.drawings).toHaveLength(1)
+    expect(merged.pages[0]!.screenshot).toBe('shot')
   })
 })
