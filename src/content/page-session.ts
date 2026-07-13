@@ -4,9 +4,46 @@
 // schedule a debounced flush to chrome.storage.local (design §2 "write cadence":
 // ~500 ms debounce + flush on visibilitychange/pagehide, handled by the caller).
 import type { Session, PageEntry, Note, Drawing, PinnedElement } from '../shared/types'
-import { loadSession, saveSession, ensurePageEntry, nextId } from '../shared/session'
+import { loadSession, saveSession, createPageEntry, nextId } from '../shared/session'
 
 const FLUSH_DEBOUNCE_MS = 500
+
+// Per-TAB visit binding. sessionStorage is tab-scoped, so this pins which page
+// entry THIS tab is annotating even when another tab (or a revisit) is on the
+// same URL. Value is JSON `{ url, page_id }`.
+const VISIT_KEY = 'annotate_visit'
+
+function getVisitStorage(): Storage | undefined {
+  try {
+    return globalThis.sessionStorage
+  } catch {
+    return undefined
+  }
+}
+
+function readVisit(storage: Storage | undefined): { url: string; page_id: string } | null {
+  if (!storage) return null
+  try {
+    const raw = storage.getItem(VISIT_KEY)
+    if (!raw) return null
+    const v = JSON.parse(raw)
+    if (v && typeof v.url === 'string' && typeof v.page_id === 'string') {
+      return { url: v.url, page_id: v.page_id }
+    }
+  } catch {
+    // Corrupt binding — fall through to a fresh entry.
+  }
+  return null
+}
+
+function writeVisit(storage: Storage | undefined, url: string, pageId: string): void {
+  if (!storage) return
+  try {
+    storage.setItem(VISIT_KEY, JSON.stringify({ url, page_id: pageId }))
+  } catch {
+    // Best-effort; a lost binding just means the next init appends a fresh entry.
+  }
+}
 
 export class PageSession {
   /** Live reference to the whole session (all pages). */
@@ -14,24 +51,49 @@ export class PageSession {
   /** Live reference to the current page entry (a member of session.pages). */
   page: PageEntry
 
-  private dirty = false
   private timer: ReturnType<typeof setTimeout> | null = null
+  private readonly visit: Storage | undefined
+  /**
+   * page_ids THIS tab created/bound (its OWNED entries). A page entry belongs to
+   * exactly one tab — opaque ids + per-tab binding guarantee no two tabs share an
+   * entry — so this tab is the sole authority for its owned pages' annotations.
+   * flush writes back only owned pages; every other page comes from storage
+   * (authoritative for the tab that owns it), which is what stops cross-tab bleed
+   * while still letting a single tab edit any page in its own history.
+   */
+  private readonly owned = new Set<string>()
 
-  private constructor(session: Session, page: PageEntry) {
+  private constructor(session: Session, page: PageEntry, visit: Storage | undefined) {
     this.session = session
     this.page = page
+    this.visit = visit
+    this.owned.add(page.page_id)
   }
 
   /**
    * Load the active session (throws if none — the background only injects the
-   * content script when a session exists), ensure a page entry for `url`, and
-   * return a PageSession bound to it.
+   * content script when a session exists) and bind to a page entry for `url`.
+   *
+   * Per-tab binding: if this tab's stored visit binding matches `url` AND its
+   * page_id still exists in the loaded session, rebind to that SAME entry — this
+   * is the reload / re-injection case, where we must not fork a new entry.
+   * Otherwise ALWAYS append a fresh entry (opaque unique id) and record the
+   * binding, so two tabs on the same URL never share one entry.
    */
   static async init(url: string, title: string): Promise<PageSession> {
     const session = await loadSession()
     if (!session) throw new Error('[annotate] no active session to attach to')
-    const page = ensurePageEntry(session, url, title)
-    return new PageSession(session, page)
+    const visit = getVisitStorage()
+    const binding = readVisit(visit)
+    let page: PageEntry | undefined
+    if (binding && binding.url === url) {
+      page = session.pages.find((p) => p.page_id === binding.page_id)
+    }
+    if (!page) {
+      page = createPageEntry(session, url, title)
+      writeVisit(visit, url, page.page_id)
+    }
+    return new PageSession(session, page, visit)
   }
 
   // --- mutations (each marks dirty + schedules a debounced flush) -----------
@@ -106,98 +168,97 @@ export class PageSession {
 
   /**
    * SPA replaceState: the current entry IS the new URL (same history slot), so
-   * update it in place rather than appending a new page entry.
+   * update it in place rather than appending a new page entry. The visit
+   * binding's url is refreshed too so a later reload rebinds to this entry.
    */
   updateCurrentUrl(url: string, title: string): void {
     this.page.url = url
     this.page.title = title
+    writeVisit(this.visit, url, this.page.page_id)
     this.markDirty()
   }
 
   // --- persistence ----------------------------------------------------------
 
   /**
-   * Persist the whole session now, cancelling any pending debounced flush.
+   * Persist now, cancelling any pending debounced flush. This is the single
+   * merge point for multiple writers (other tabs + the background):
    *
-   * Read-merge-write: content owns annotations, the background owns capture
-   * fields (screenshot/captured_at/viewport, elements[].stale). The in-memory
-   * session is loaded once at init and never learns the background's writes, so
-   * before saving we copy those fields back FROM storage into memory — otherwise
-   * a post-capture flush would clobber the screenshot with the stale null we
-   * booted with. flush is the single merge point of the two writers.
-   *
-   * Guards: if storage has no session (discarded mid-flight) we do NOT resurrect
-   * it. And we skip the save entirely when nothing is dirty and nothing merged.
+   *  1. Load a FRESH snapshot from storage (authoritative for every OTHER tab's
+   *     pages, and for background-owned capture fields). If it's gone (session
+   *     discarded mid-flight) we do NOT resurrect it.
+   *  2. Merge the background-owned capture fields (screenshot/captured_at/
+   *     viewport, elements[].stale) from fresh's matching entry INTO our live
+   *     entry — otherwise a post-capture flush would clobber the screenshot with
+   *     the stale null we booted with.
+   *  3. Build the result FROM fresh with exactly ONE substitution: our live
+   *     `this.page` (authoritative for its own annotations) replaces its page_id
+   *     match, or is appended if fresh doesn't have it yet. Every other tab's
+   *     entry survives untouched.
+   *  4. Adopt the result in place — keep the `this.session` and `this.page`
+   *     object identities (controllers hold live references) — and save.
    */
   async flush(): Promise<void> {
     if (this.timer !== null) {
       clearTimeout(this.timer)
       this.timer = null
     }
-    const stored = await loadSession()
-    if (!stored) {
+    const fresh = await loadSession()
+    if (!fresh) {
       // Session was discarded while a flush was pending — do not recreate it.
-      this.dirty = false
       return
     }
-    const merged = this.mergeCaptureFields(stored)
-    if (!this.dirty && !merged) return
-    this.dirty = false
+    // Build the result FROM fresh (authoritative for every page THIS tab does not
+    // own — i.e. other tabs' entries) and substitute in each page this tab owns.
+    // Owned pages carry this tab's authoritative annotations; merge the
+    // background-owned capture fields from fresh's matching entry before writing.
+    for (const pageId of this.owned) {
+      const mine = this.session.pages.find((p) => p.page_id === pageId)
+      if (!mine) continue
+      this.mergeCaptureFieldsInto(mine, fresh)
+      const idx = fresh.pages.findIndex((p) => p.page_id === pageId)
+      if (idx >= 0) fresh.pages[idx] = mine // preserve storage order
+      else fresh.pages.push(mine)
+    }
+    // Adopt fresh's page list (other tabs' entries included) without swapping the
+    // live session/page object identities the rest of the content script holds.
+    this.session.pages = fresh.pages
     await saveSession(this.session)
   }
 
   /**
-   * Copy background-owned capture fields from `stored` into the in-memory
-   * session (match pages by page_id, elements by id). Returns true if any
-   * in-memory field actually changed.
+   * Copy background-owned capture fields from `stored`'s matching entry into the
+   * single in-memory `entry` (match by page_id; elements by id). Annotations on
+   * `entry` are the content script's own and are left untouched.
    */
-  private mergeCaptureFields(stored: Session): boolean {
-    let changed = false
-    const storedPages = new Map(stored.pages.map((p) => [p.page_id, p]))
-    for (const page of this.session.pages) {
-      const sp = storedPages.get(page.page_id)
-      if (!sp) continue
-      if (page.screenshot !== sp.screenshot) {
-        page.screenshot = sp.screenshot
-        changed = true
-      }
-      if (page.captured_at !== sp.captured_at) {
-        page.captured_at = sp.captured_at
-        changed = true
-      }
-      if (page.viewport !== sp.viewport) {
-        page.viewport = sp.viewport
-        changed = true
-      }
-      const storedEls = new Map(sp.elements.map((e) => [e.id, e]))
-      for (const el of page.elements) {
-        const se = storedEls.get(el.id)
-        if (se && se.stale !== undefined) {
-          if (el.stale !== se.stale) {
-            el.stale = se.stale
-            changed = true
-          }
-        } else if (el.stale !== undefined) {
-          delete el.stale
-          changed = true
-        }
-      }
+  private mergeCaptureFieldsInto(entry: PageEntry, stored: Session): void {
+    const sp = stored.pages.find((p) => p.page_id === entry.page_id)
+    if (!sp) return
+    entry.screenshot = sp.screenshot
+    entry.captured_at = sp.captured_at
+    entry.viewport = sp.viewport
+    const storedEls = new Map(sp.elements.map((e) => [e.id, e]))
+    for (const el of entry.elements) {
+      const se = storedEls.get(el.id)
+      if (se && se.stale !== undefined) el.stale = se.stale
+      else delete el.stale
     }
-    return changed
   }
 
   /**
-   * SPA route change: flush the current page, then bind to a (possibly new)
-   * page entry for the new URL. Prior annotations stay bound to their entry.
+   * SPA route change: flush the current page, then bind to a NEW page entry for
+   * the new URL (always fresh — a route change is a new visit) and record it as
+   * this tab's visit binding. Prior annotations stay bound to their entry.
    */
   async onUrlChange(url: string, title: string): Promise<void> {
     await this.flush()
-    this.page = ensurePageEntry(this.session, url, title)
+    this.page = createPageEntry(this.session, url, title)
+    this.owned.add(this.page.page_id)
+    writeVisit(this.visit, url, this.page.page_id)
     await this.flush()
   }
 
   private markDirty(): void {
-    this.dirty = true
     if (this.timer !== null) clearTimeout(this.timer)
     this.timer = setTimeout(() => {
       this.timer = null

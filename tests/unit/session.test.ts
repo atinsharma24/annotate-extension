@@ -3,7 +3,7 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import { __resetChromeStore } from '../setup'
 import {
   createSession, loadSession, saveSession, discardSession,
-  ensurePageEntry, nextId,
+  createPageEntry, nextId,
 } from '../../src/shared/session'
 
 describe('session store', () => {
@@ -47,30 +47,34 @@ describe('session store', () => {
     expect(backup).toBeUndefined()
   })
 
-  it('ensurePageEntry creates one entry per url visit and numbers pages', () => {
+  it('createPageEntry always appends a fresh entry with an opaque unique id', () => {
     const s = { id: 'x', created_at: '', status: 'active' as const, pages: [] }
-    const p1 = ensurePageEntry(s, 'https://a.com/', 'A')
-    expect(p1.page_id).toBe('page-01')
-    expect(ensurePageEntry(s, 'https://a.com/', 'A')).toBe(p1) // same current page → same entry
-    const p2 = ensurePageEntry(s, 'https://a.com/pricing', 'P')
-    expect(p2.page_id).toBe('page-02')
-    // returning to a previously-seen URL after navigating away = NEW entry (PRD: state may differ)
-    const p3 = ensurePageEntry(s, 'https://a.com/', 'A')
-    expect(p3.page_id).toBe('page-03')
+    const p1 = createPageEntry(s, 'https://a.com/', 'A')
+    // Opaque id (NOT the pretty page-NN sequence): `p<base36>-<4 base36 chars>`.
+    expect(p1.page_id).toMatch(/^p[0-9a-z]+-[0-9a-z]{4}$/)
+    expect(p1.page_id).not.toMatch(/^page-\d+$/)
+    // Same URL again = a NEW, distinct entry (no reuse-by-URL heuristic anymore).
+    const p1b = createPageEntry(s, 'https://a.com/', 'A')
+    expect(p1b).not.toBe(p1)
+    const p2 = createPageEntry(s, 'https://a.com/pricing', 'P')
+    const p3 = createPageEntry(s, 'https://a.com/', 'A')
+    const ids = [p1, p1b, p2, p3].map((p) => p.page_id)
+    expect(new Set(ids).size).toBe(4) // all unique
+    expect(s.pages).toHaveLength(4)
   })
 
   it('nextId numbers per kind across all pages', () => {
     const s = { id: 'x', created_at: '', status: 'active' as const, pages: [] }
-    const p1 = ensurePageEntry(s, 'https://a.com/', 'A')
+    const p1 = createPageEntry(s, 'https://a.com/', 'A')
     p1.elements.push({ id: nextId(s, 'E') } as never)
-    const p2 = ensurePageEntry(s, 'https://a.com/b', 'B')
+    createPageEntry(s, 'https://a.com/b', 'B')
     expect(nextId(s, 'E')).toBe('E2')
     expect(nextId(s, 'N')).toBe('N1')
   })
 
   it('nextId never collides after removals', () => {
     const s = { id: 'x', created_at: '', status: 'active' as const, pages: [] }
-    const p = ensurePageEntry(s, 'https://a.com/', 'A')
+    const p = createPageEntry(s, 'https://a.com/', 'A')
     p.elements.push({ id: 'E1' } as never, { id: 'E2' } as never)
     p.elements.splice(0, 1) // unpin E1; E2 remains
     expect(nextId(s, 'E')).toBe('E3')

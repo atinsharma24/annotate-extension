@@ -9,7 +9,8 @@ const PNG_1PX = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfF
 const session: Session = {
   id: 'abc', created_at: '2026-07-13T14:30:00Z', status: 'publishing',
   pages: [{
-    page_id: 'page-01', url: 'https://a.com', title: 'A',
+    // Internal id is opaque; the bundle must renumber PNG names to page-01.
+    page_id: 'pmxk3f-9a2c', url: 'https://a.com', title: 'A',
     captured_at: '2026-07-13T14:31:00Z', viewport: { width: 100, height: 100, dpr: 1 },
     screenshot: PNG_1PX, elements: [], drawings: [],
     notes: [{ id: 'N1', attached_to: null, anchor: { x: 1, y: 1 }, text: 'hi' }],

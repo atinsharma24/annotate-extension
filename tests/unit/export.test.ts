@@ -6,7 +6,8 @@ import type { Session } from '../../src/shared/types'
 const session: Session = {
   id: 'abc', created_at: '2026-07-13T14:30:00Z', status: 'publishing',
   pages: [{
-    page_id: 'page-01', url: 'https://app.example.com/pricing', title: 'Pricing',
+    // Internal id is opaque/unique; export must renumber it to page-01 by order.
+    page_id: 'pmxk3f-9a2c', url: 'https://app.example.com/pricing', title: 'Pricing',
     captured_at: '2026-07-13T14:31:00Z',
     viewport: { width: 1440, height: 900, dpr: 2 },
     screenshot: 'data:image/png;base64,xxxx',
@@ -23,12 +24,14 @@ const session: Session = {
 }
 
 describe('export', () => {
-  it('annotations.json rewrites screenshot to bundle path and matches schema', () => {
+  it('annotations.json renumbers page_id, rewrites screenshot to bundle path, and matches schema', () => {
     const out = JSON.parse(buildAnnotationsJson(session))
     expect(out.schema_version).toBe('1.1')
     expect(out.session_id).toBe('abc')
+    // Opaque internal id is renumbered to the pretty export id by array order.
+    expect(out.pages[0].page_id).toBe('page-01')
     expect(out.pages[0].screenshot).toBe('screenshots/page-01.png')
-    expect(out.pages[0].elements[0].id).toBe('E1')
+    expect(out.pages[0].elements[0].id).toBe('E1') // E/N/D ids are NOT renumbered
     expect(out.pages[0]).not.toHaveProperty('page_id_internal')
   })
 

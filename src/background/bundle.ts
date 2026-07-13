@@ -1,7 +1,7 @@
 // src/background/bundle.ts
 import { zipSync, strToU8, type Zippable } from 'fflate'
 import type { Session } from '../shared/types'
-import { buildAnnotationsJson, buildNotesMd, buildManifest } from '../shared/export'
+import { buildAnnotationsJson, buildNotesMd, buildManifest, exportPageId } from '../shared/export'
 
 function dataUrlToBytes(dataUrl: string): Uint8Array {
   const b64 = dataUrl.slice(dataUrl.indexOf(',') + 1)
@@ -17,11 +17,14 @@ export function buildZip(session: Session, extVersion: string): Uint8Array {
     'annotations.json': strToU8(buildAnnotationsJson(session)),
     'notes.md': strToU8(buildNotesMd(session)),
   }
-  for (const p of session.pages) {
+  session.pages.forEach((p, i) => {
     if (p.screenshot) {
-      // PNGs are already compressed — store them uncompressed (level 0).
-      files[`screenshots/${p.page_id}.png`] = [dataUrlToBytes(p.screenshot), { level: 0 }]
+      // Filename uses the SAME export-time renumbering as annotations.json /
+      // notes.md (shared exportPageId) so the PNG name always matches the page's
+      // `screenshot` path in the JSON. PNGs are already compressed — store them
+      // uncompressed (level 0).
+      files[`screenshots/${exportPageId(i)}.png`] = [dataUrlToBytes(p.screenshot), { level: 0 }]
     }
-  }
+  })
   return zipSync(files)
 }

@@ -55,7 +55,12 @@ export async function loadSession(): Promise<Session | null> {
     console.warn('[annotate] corrupt session discarded; raw value backed up to', CORRUPT_BACKUP_KEY)
     return null
   }
-  return s
+  // Defensive deep copy: callers (notably PageSession.flush) treat the loaded
+  // session as an INDEPENDENT snapshot from another writer, distinct from their
+  // own in-memory session. The Chrome storage API already structured-clones on
+  // get; cloning here makes that contract explicit and hold under any backing
+  // store (e.g. test stubs that hand back the live reference).
+  return structuredClone(s)
 }
 
 export async function saveSession(s: Session): Promise<void> {
@@ -66,12 +71,28 @@ export async function discardSession(): Promise<void> {
   await chrome.storage.local.remove(KEY)
 }
 
-/** Current page = last entry iff same URL; otherwise append a new numbered entry. */
-export function ensurePageEntry(s: Session, url: string, title: string): PageEntry {
-  const last = s.pages[s.pages.length - 1]
-  if (last && last.url === url) return last
+/**
+ * Opaque, collision-resistant page id minted at entry creation, e.g.
+ * `p1a2b3c-4d5e`. Deliberately NOT the pretty `page-NN` sequence: two tabs (or a
+ * same-URL revisit) each get a distinct entry so their annotations never share
+ * storage. The human-facing `page-01`, `page-02`, … numbering is assigned at
+ * EXPORT time by array order (see shared/export.ts `exportPageId`). Runtime
+ * time/randomness is acceptable here — this is extension runtime code, not a
+ * deterministic workflow.
+ */
+function makePageId(): string {
+  return 'p' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6)
+}
+
+/**
+ * Always append a fresh page entry (opaque unique id) for `url` and return it.
+ * There is deliberately NO reuse-by-URL heuristic: per-tab/per-visit binding is
+ * owned by PageSession (sessionStorage `annotate_visit`), so a new visit — even
+ * to a URL already in the session — is a NEW entry with independent annotations.
+ */
+export function createPageEntry(s: Session, url: string, title: string): PageEntry {
   const entry: PageEntry = {
-    page_id: `page-${String(s.pages.length + 1).padStart(2, '0')}`,
+    page_id: makePageId(),
     url, title,
     captured_at: null, viewport: null, screenshot: null,
     elements: [], drawings: [], notes: [],
@@ -81,6 +102,10 @@ export function ensurePageEntry(s: Session, url: string, title: string): PageEnt
 }
 
 export function nextId(s: Session, kind: 'E' | 'D' | 'N'): string {
+  // ACCEPTED LIMIT: E/N/D ids are session-scoped (max suffix + 1) and computed
+  // from the in-memory session, so two tabs annotating within the same ~500ms
+  // flush window can both mint e.g. "E3" before either flush lands. Rare during
+  // real dogfooding; revisit (per-tab id prefixes) only if it actually bites.
   const field = { E: 'elements', D: 'drawings', N: 'notes' }[kind] as 'elements' | 'drawings' | 'notes'
   // Max existing numeric suffix (not count): ids must never collide after removals.
   let max = 0
