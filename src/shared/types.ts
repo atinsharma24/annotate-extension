@@ -52,6 +52,7 @@ export interface Session {
 
 export type Msg =
   | { kind: 'CAPTURE_PAGE'; pageId: string }
+  | { kind: 'START_SESSION' }
   | { kind: 'PUBLISH' }
   | { kind: 'DISCARD' }
   | { kind: 'SESSION_STATUS' }

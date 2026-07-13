@@ -57,6 +57,9 @@ async function injectContentScript(tabId: number): Promise<void> {
 
 // --- icon click: start / resume a session on the active tab -----------------
 
+// Retained for safety, but inert since v1.3 set action.default_popup: with a
+// popup configured, chrome.action.onClicked never fires (the popup opens
+// instead). The popup starts sessions via the START_SESSION message below.
 chrome.action.onClicked.addListener((tab) => {
   void handleIconClick(tab)
 })
@@ -110,6 +113,24 @@ async function handleIconClick(tab: chrome.tabs.Tab): Promise<void> {
   }
 }
 
+// --- START_SESSION: popup-driven start / resume on the active tab -----------
+
+/**
+ * Start (or resume) annotating the active tab of the current window. Driven by
+ * the popup (which carries no sender.tab), so we resolve the tab ourselves.
+ * Returns a discriminated response the popup renders directly: 'No active tab'
+ * when there's nothing to inject into, 'restricted' for non-scriptable URLs
+ * (browser/extension pages) so the popup can show the blocked-page copy.
+ */
+async function handleStartSession(): Promise<MsgResponse> {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
+  const tabId = tab?.id
+  if (!tab || tabId === undefined) return { ok: false, error: 'No active tab' }
+  if (!tab.url || isRestrictedUrl(tab.url)) return { ok: false, error: 'restricted' }
+  await startAnnotatingTab(tabId)
+  return { ok: true }
+}
+
 // --- re-injection on navigation ---------------------------------------------
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
@@ -144,6 +165,11 @@ chrome.runtime.onMessage.addListener(
       case 'CAPTURE_PAGE':
         handleCapture(msg.pageId, tabId, windowId)
           .then(() => sendResponse({ ok: true }))
+          .catch((err) => sendResponse({ ok: false, error: String(err) }))
+        return true
+      case 'START_SESSION':
+        handleStartSession()
+          .then((r) => sendResponse(r))
           .catch((err) => sendResponse({ ok: false, error: String(err) }))
         return true
       case 'PUBLISH':

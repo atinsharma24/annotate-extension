@@ -7,10 +7,10 @@ export default defineManifest({
   description: 'Turn visual UI feedback into structured, AI-readable bundles.',
   permissions: ['activeTab', 'scripting', 'storage', 'unlimitedStorage', 'downloads', 'tabs'],
   host_permissions: ['<all_urls>'],
-  // No default_popup in v1: chrome.action.onClicked must fire so the background
-  // can start a session and inject the content script. The popup dir stays on
-  // disk, unused (returns in P2).
-  action: {},
+  // v1.3: the popup is the single entry point. With default_popup set,
+  // chrome.action.onClicked no longer fires — the popup drives start/resume,
+  // export, and discard via messages (START_SESSION / PUBLISH / DISCARD).
+  action: { default_popup: 'src/popup/index.html' },
   background: { service_worker: 'src/background/index.ts', type: 'module' },
   icons: {},
   // The content script is injected on demand (chrome.scripting.executeScript);
