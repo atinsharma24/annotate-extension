@@ -1,0 +1,46 @@
+// tests/integration/text.test.ts
+import { describe, it, expect, beforeEach } from 'vitest'
+import { TextController } from '../../src/content/modes/text'
+import type { Note } from '../../src/shared/types'
+
+describe('TextController', () => {
+  let notes: Note[]
+  let ctl: TextController
+  beforeEach(() => {
+    notes = []
+    ctl = new TextController({
+      getNotes: () => notes,
+      addNote: (n) => notes.push(n),
+      nextId: () => `N${notes.length + 1}`,
+      findPinnedAt: () => null,
+      annotationLayer: document.createElement('div'),
+    })
+  })
+
+  it('creates a floating note at document coordinates', () => {
+    Object.defineProperty(window, 'scrollY', { value: 100, configurable: true })
+    ctl.beginNote(50, 60)          // viewport coords from click
+    ctl.commitNote('Feels cramped')
+    expect(notes[0]).toMatchObject({
+      id: 'N1', attached_to: null, anchor: { x: 50, y: 160 }, text: 'Feels cramped',
+    })
+  })
+
+  it('creates an element note when clicking a pinned element', () => {
+    ctl = new TextController({
+      getNotes: () => notes, addNote: (n) => notes.push(n),
+      nextId: () => 'N1', findPinnedAt: () => 'E3',
+      annotationLayer: document.createElement('div'),
+    })
+    ctl.beginNote(10, 10)
+    ctl.commitNote('Align this')
+    expect(notes[0]).toMatchObject({ id: 'N1', attached_to: 'E3', text: 'Align this' })
+    expect(notes[0]!.anchor).toBeUndefined()
+  })
+
+  it('empty text cancels instead of creating a note', () => {
+    ctl.beginNote(0, 0)
+    ctl.commitNote('   ')
+    expect(notes).toHaveLength(0)
+  })
+})
