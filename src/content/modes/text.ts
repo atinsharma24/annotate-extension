@@ -14,8 +14,20 @@ export interface TextDeps {
    * returns null, attached notes fall back to the layer's default flow.
    */
   getElementBbox?: (elementId: string) => BBox | null
+  /**
+   * Optional: delete a persisted note by id (mirrors the select mode's
+   * removePinned). Wired by the content assembly so the per-note × button both
+   * drops the note from the store and updates the status counter. Absent in
+   * headless/unit contexts — the × still removes the DOM box.
+   */
+  removeNote?: (id: string) => void
   annotationLayer: HTMLElement
 }
+
+// Editor footprint used for viewport clamping (keep in sync with OVERLAY_CSS
+// .annotate-note-editor width/height budget).
+const EDITOR_W = 280
+const EDITOR_H = 140
 
 interface PendingNote {
   attachedTo: string | null
@@ -44,7 +56,7 @@ export class TextController {
       ? null
       : viewportToDoc({ x: vx, y: vy }, { x: window.scrollX ?? 0, y: window.scrollY ?? 0 })
     this.pending = { attachedTo, anchor }
-    this.openEditor(vx, vy)
+    this.openEditor()
   }
 
   /** Save the pending note. Empty/whitespace-only text cancels instead. */
@@ -88,17 +100,26 @@ export class TextController {
 
   // --- editor UI -----------------------------------------------------------
 
-  private openEditor(vx: number, vy: number): void {
+  private openEditor(): void {
+    const pending = this.pending
+    if (!pending) return
+
     const editor = document.createElement('div')
     editor.className = 'annotate-note-editor'
-    editor.style.position = 'fixed'
-    editor.style.left = `${vx}px`
-    editor.style.top = `${vy}px`
+    // Position in DOCUMENT space (position: absolute inside the annotation
+    // layer, same coordinate space as the notes it creates) so the editor
+    // stays glued to content on scroll instead of drifting like the old
+    // position: fixed viewport placement did. Coords are then clamped so a
+    // click near the right/bottom edge doesn't open the editor off-screen.
+    const { x, y } = this.editorDocPosition(pending)
+    editor.style.position = 'absolute'
+    editor.style.left = `${x}px`
+    editor.style.top = `${y}px`
 
     const textarea = document.createElement('textarea')
     textarea.className = 'annotate-note-input'
     textarea.rows = 3
-    textarea.placeholder = 'Add a note… (Enter to save, Esc to cancel)'
+    textarea.placeholder = 'Add a note…'
     textarea.addEventListener('keydown', (e: KeyboardEvent) => {
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault()
@@ -125,7 +146,12 @@ export class TextController {
     const actions = document.createElement('div')
     actions.className = 'annotate-note-actions'
     actions.append(saveBtn, cancelBtn)
-    editor.append(textarea, actions)
+
+    const hint = document.createElement('div')
+    hint.className = 'annotate-note-hint'
+    hint.textContent = 'Enter to save · Esc to cancel'
+
+    editor.append(textarea, hint, actions)
     this.deps.annotationLayer.appendChild(editor)
 
     this.editorEl = editor
@@ -139,6 +165,37 @@ export class TextController {
   private closeEditor(): void {
     this.editorEl?.remove()
     this.editorEl = null
+  }
+
+  /**
+   * Document-space top-left for the editor, clamped to the current viewport so
+   * it can't open off-screen. Floating notes anchor at the click point (already
+   * document coords); element-attached notes open just past the element's bbox
+   * right edge, matching renderNote's placement.
+   */
+  private editorDocPosition(pending: PendingNote): Point {
+    const sx = window.scrollX ?? 0
+    const sy = window.scrollY ?? 0
+    const vw = window.innerWidth ?? 0
+    const vh = window.innerHeight ?? 0
+
+    let docX = sx
+    let docY = sy
+    if (pending.anchor) {
+      docX = pending.anchor.x
+      docY = pending.anchor.y
+    } else if (pending.attachedTo && this.deps.getElementBbox) {
+      const bbox = this.deps.getElementBbox(pending.attachedTo)
+      if (bbox) {
+        docX = bbox.x + bbox.w + 8
+        docY = bbox.y
+      }
+    }
+
+    // Clamp within the viewport at open time; never left/above the scroll origin.
+    const x = Math.max(sx, Math.min(docX, sx + vw - EDITOR_W))
+    const y = Math.max(sy, Math.min(docY, sy + vh - EDITOR_H))
+    return { x, y }
   }
 
   // --- rendering -----------------------------------------------------------
@@ -173,7 +230,24 @@ export class TextController {
     body.className = 'annotate-note-text'
     body.textContent = note.text
 
-    box.append(badge, body)
+    // Delete affordance: small × (visible on hover, styled in OVERLAY_CSS).
+    // It carries pointer-events: auto so it's the one interactive part of an
+    // otherwise click-through note box — clicking it drops the note from the
+    // store (if wired) and removes the DOM box. stopPropagation keeps the click
+    // from reaching the text surface underneath (which would begin a new note).
+    const del = document.createElement('button')
+    del.type = 'button'
+    del.className = 'annotate-note-delete'
+    del.setAttribute('aria-label', 'Delete note')
+    del.textContent = '×'
+    del.addEventListener('click', (e) => {
+      e.preventDefault()
+      e.stopPropagation()
+      this.deps.removeNote?.(note.id)
+      box.remove()
+    })
+
+    box.append(badge, body, del)
     this.deps.annotationLayer.appendChild(box)
   }
 }

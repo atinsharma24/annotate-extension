@@ -55,6 +55,17 @@ describe('PageSession', () => {
     expect(after.pages[0]!.notes).toHaveLength(2)
   })
 
+  it('removeNote deletes a note by id and persists the removal', async () => {
+    await createSession()
+    const ps = await PageSession.init('https://a.com/x', 'X')
+    ps.addNote({ id: 'N1', attached_to: null, anchor: { x: 1, y: 2 }, text: 'hi' })
+    ps.addNote({ id: 'N2', attached_to: null, anchor: { x: 3, y: 4 }, text: 'bye' })
+    ps.removeNote('N1')
+    await ps.flush()
+    const s = await loadSession()
+    expect(s!.pages[0]!.notes.map((n) => n.id)).toEqual(['N2'])
+  })
+
   it('flush does not resurrect a discarded session', async () => {
     await createSession()
     const ps = await PageSession.init('https://a.com/x', 'X')

@@ -6,14 +6,16 @@ import type { Note } from '../../src/shared/types'
 describe('TextController', () => {
   let notes: Note[]
   let ctl: TextController
+  let layer: HTMLElement
   beforeEach(() => {
     notes = []
+    layer = document.createElement('div')
     ctl = new TextController({
       getNotes: () => notes,
       addNote: (n) => notes.push(n),
       nextId: () => `N${notes.length + 1}`,
       findPinnedAt: () => null,
-      annotationLayer: document.createElement('div'),
+      annotationLayer: layer,
     })
   })
 
@@ -61,5 +63,80 @@ describe('TextController', () => {
     // left = bbox.x + bbox.w + 8 = 200 + 40 + 8; top = bbox.y = 120
     expect(box!.style.left).toBe('248px')
     expect(box!.style.top).toBe('120px')
+  })
+
+  it('deletes a note: removeNote dep is called and the box is removed', () => {
+    const removed: string[] = []
+    const layer2 = document.createElement('div')
+    ctl = new TextController({
+      getNotes: () => notes,
+      addNote: (n) => notes.push(n),
+      nextId: () => 'N1',
+      findPinnedAt: () => null,
+      annotationLayer: layer2,
+      removeNote: (id) => {
+        removed.push(id)
+        notes = notes.filter((n) => n.id !== id)
+      },
+    })
+    ctl.beginNote(10, 10)
+    ctl.commitNote('to be deleted')
+    const box = layer2.querySelector('[data-note-id]') as HTMLElement | null
+    expect(box).not.toBeNull()
+    const del = box!.querySelector('.annotate-note-delete') as HTMLElement | null
+    expect(del).not.toBeNull()
+    del!.click()
+    expect(removed).toEqual(['N1'])
+    expect(layer2.querySelector('[data-note-id]')).toBeNull()
+  })
+
+  it('opens the editor in document coordinates (absolute), offset by scroll', () => {
+    Object.defineProperty(window, 'scrollX', { value: 0, configurable: true })
+    Object.defineProperty(window, 'scrollY', { value: 200, configurable: true })
+    Object.defineProperty(window, 'innerWidth', { value: 1000, configurable: true })
+    Object.defineProperty(window, 'innerHeight', { value: 800, configurable: true })
+    ctl.beginNote(50, 60)
+    const editor = layer.querySelector('.annotate-note-editor') as HTMLElement | null
+    expect(editor).not.toBeNull()
+    expect(editor!.style.position).toBe('absolute')
+    // docX = 50 + 0 = 50; docY = 60 + 200 = 260 — inside viewport, no clamp.
+    expect(editor!.style.left).toBe('50px')
+    expect(editor!.style.top).toBe('260px')
+  })
+
+  it('clamps the editor within the viewport at open time (bottom-right edge)', () => {
+    Object.defineProperty(window, 'scrollX', { value: 0, configurable: true })
+    Object.defineProperty(window, 'scrollY', { value: 0, configurable: true })
+    Object.defineProperty(window, 'innerWidth', { value: 400, configurable: true })
+    Object.defineProperty(window, 'innerHeight', { value: 300, configurable: true })
+    ctl.beginNote(390, 295) // near the bottom-right corner
+    const editor = layer.querySelector('.annotate-note-editor') as HTMLElement | null
+    expect(editor).not.toBeNull()
+    // x = min(390, 0 + 400 - 280) = 120; y = min(295, 0 + 300 - 140) = 160
+    expect(editor!.style.left).toBe('120px')
+    expect(editor!.style.top).toBe('160px')
+  })
+
+  it('opens the editor beside an element-attached note bbox (document coords)', () => {
+    Object.defineProperty(window, 'scrollX', { value: 0, configurable: true })
+    Object.defineProperty(window, 'scrollY', { value: 0, configurable: true })
+    Object.defineProperty(window, 'innerWidth', { value: 2000, configurable: true })
+    Object.defineProperty(window, 'innerHeight', { value: 2000, configurable: true })
+    const layer2 = document.createElement('div')
+    ctl = new TextController({
+      getNotes: () => notes,
+      addNote: (n) => notes.push(n),
+      nextId: () => 'N1',
+      findPinnedAt: () => 'E3',
+      annotationLayer: layer2,
+      getElementBbox: (id) => (id === 'E3' ? { x: 200, y: 120, w: 40, h: 30 } : null),
+    })
+    ctl.beginNote(10, 10)
+    const editor = layer2.querySelector('.annotate-note-editor') as HTMLElement | null
+    expect(editor).not.toBeNull()
+    expect(editor!.style.position).toBe('absolute')
+    // left = bbox.x + bbox.w + 8 = 248; top = bbox.y = 120
+    expect(editor!.style.left).toBe('248px')
+    expect(editor!.style.top).toBe('120px')
   })
 })

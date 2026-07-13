@@ -144,6 +144,10 @@ async function main(): Promise<void> {
     nextId: () => ps.nextId('N'),
     findPinnedAt: (vx, vy) => selectController.findPinnedAt(vx, vy),
     getElementBbox: (id) => ps.page.elements.find((e) => e.id === id)?.bbox_document ?? null,
+    removeNote: (id) => {
+      ps.removeNote(id)
+      updateStatus()
+    },
     annotationLayer: layer,
   })
 
@@ -159,7 +163,29 @@ async function main(): Promise<void> {
 
   // Text surface: click → begin a note there; lift the editor above the surface
   // so its textarea is interactive.
+  //
+  // Interaction model (kept coherent across all three modes):
+  //   • The note editor and each note box's × delete button render ABOVE the
+  //     text surface (z-index in OVERLAY_CSS) and carry pointer-events: auto,
+  //     so their own clicks land on them directly and never reach the surface.
+  //   • A note BOX body stays click-through (pointer-events: none), so a click
+  //     on the note text falls through to the surface. To avoid the "double
+  //     open" irritation (opening a second editor on top of an existing note or
+  //     the open editor), we hit-test the click against the rendered note/editor
+  //     rects first and bail if it lands on one — letting the × button or the
+  //     editor handle the interaction instead.
+  const clickHitsNoteOrEditor = (clientX: number, clientY: number): boolean => {
+    const nodes = layer.querySelectorAll('[data-note-id], .annotate-note-editor')
+    for (const node of Array.from(nodes)) {
+      const r = (node as HTMLElement).getBoundingClientRect()
+      if (clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom) {
+        return true
+      }
+    }
+    return false
+  }
   const onTextSurfaceClick = (e: MouseEvent): void => {
+    if (clickHitsNoteOrEditor(e.clientX, e.clientY)) return
     textController.beginNote(e.clientX, e.clientY)
     const editor = layer.querySelector('.annotate-note-editor') as HTMLElement | null
     if (editor) editor.style.zIndex = '2147483646'

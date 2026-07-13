@@ -41,6 +41,11 @@ export class PageSession {
     this.markDirty()
   }
 
+  removeNote(id: string): void {
+    this.page.notes = this.page.notes.filter((n) => n.id !== id)
+    this.markDirty()
+  }
+
   addDrawing(d: Drawing): void {
     this.page.drawings.push(d)
     this.markDirty()

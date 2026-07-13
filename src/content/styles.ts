@@ -117,4 +117,169 @@ export const OVERLAY_CSS = `
   color: #9a9aa3;
   white-space: nowrap;
 }
+
+/* ===================================================================
+   Note UI. Both the editor and the note boxes live INSIDE the
+   annotation layer (document-space, position: absolute), so their
+   styles belong here in OVERLAY_CSS rather than the chrome layer.
+
+   Stacking / pointer model (mirrors index.ts's text-surface handler):
+   the text surface sits at z 2147483644 with pointer-events: auto in
+   text mode. The editor (2147483646) and note × button (auto) render
+   ABOVE it so they receive their own clicks; the note box body stays
+   click-through so a stray click falls to the surface and is
+   hit-tested there instead of opening a second editor.
+   =================================================================== */
+
+/* --- Note editor: compact dark card matching the toolbar --- */
+.annotate-note-editor {
+  position: absolute;
+  z-index: 2147483646;
+  pointer-events: auto;
+  width: 260px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 8px;
+  background: rgba(24, 24, 28, 0.96);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+}
+
+.annotate-note-input {
+  appearance: none;
+  width: 100%;
+  min-height: 60px;
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(0, 0, 0, 0.28);
+  color: #f2f2f5;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+  resize: none;
+  outline: none;
+}
+.annotate-note-input::placeholder {
+  color: #8a8a93;
+}
+.annotate-note-input:focus {
+  border-color: #4463f0;
+}
+
+.annotate-note-hint {
+  font-size: 11px;
+  line-height: 1;
+  color: #8a8a93;
+  user-select: none;
+}
+
+.annotate-note-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.annotate-note-editor button {
+  appearance: none;
+  margin: 0;
+  padding: 5px 12px;
+  border-radius: 6px;
+  border: none;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+.annotate-note-save {
+  background: #4463f0;
+  color: #ffffff;
+}
+.annotate-note-save:hover {
+  background: #3a56d6;
+}
+.annotate-note-cancel {
+  background: transparent;
+  color: #cfcfd6;
+}
+.annotate-note-cancel:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+/* --- Note box: sticky-note look. Body is click-through; only the
+   × delete button opts back into pointer events. --- */
+.annotate-note {
+  position: absolute;
+  z-index: 2147483645;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 6px;
+  max-width: 240px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid #e6d980;
+  background: #fff8c5;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  font-size: 13px;
+  line-height: 1.4;
+  color: #24242a;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* Small dark chip badge (N1/N2), matching the E-badge visual language. */
+.annotate-note-badge {
+  flex: none;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: rgba(24, 24, 28, 0.94);
+  color: #ffffff;
+  font-weight: 700;
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+}
+
+.annotate-note-text {
+  flex: 1 1 auto;
+  white-space: pre-wrap;
+}
+
+/* × delete: the one interactive part of an otherwise click-through box.
+   Hidden until the box is hovered. */
+.annotate-note-delete {
+  flex: none;
+  pointer-events: auto;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  margin: -2px -2px 0 0;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.08);
+  color: #6b6b52;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 14px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 120ms ease, background-color 120ms ease;
+}
+.annotate-note:hover .annotate-note-delete {
+  opacity: 1;
+}
+.annotate-note-delete:hover {
+  background: rgba(0, 0, 0, 0.2);
+  color: #24242a;
+}
 `
