@@ -162,6 +162,26 @@ async function main(): Promise<void> {
   })
   layer.appendChild(textSurface)
 
+  // --- errors_in_last_10s (v1.6) --------------------------------------------
+  // The MAIN-world collector dispatches a window CustomEvent ({ ts, kind }) per
+  // ring-buffer entry. Keep a rolling window of arrival times for error-kind
+  // entries (warnings excluded) so committed notes can be stamped with how many
+  // errors fired in the 10s before the user wrote them. Listener removed in
+  // teardown; missing collector simply means the count stays 0.
+  const ERROR_WINDOW_MS = 10_000
+  const recentErrorTimes: number[] = []
+  const onCollectorEntry = (ev: Event): void => {
+    const detail = (ev as CustomEvent).detail as { kind?: string } | undefined
+    if (!detail || detail.kind === 'console.warn') return
+    recentErrorTimes.push(Date.now())
+    if (recentErrorTimes.length > 100) recentErrorTimes.shift()
+  }
+  window.addEventListener('__annotate_collector_entry', onCollectorEntry)
+  const errorsInLast10s = (): number => {
+    const cutoff = Date.now() - ERROR_WINDOW_MS
+    return recentErrorTimes.filter((t) => t >= cutoff).length
+  }
+
   // --- last-annotation undo (v1.5) -----------------------------------------
   // Per-page stack of creation events. Pushed only from the deps below that add a
   // NEW annotation (fresh pins, committed notes incl. the auto-note cadence,
@@ -216,6 +236,9 @@ async function main(): Promise<void> {
   const textController = new TextController({
     getNotes: () => ps.page.notes,
     addNote: (n) => {
+      // Central creation site (floating, element-attached, pin→note cadence all
+      // land here): stamp the error count observed in the 10s before commit.
+      n.errors_in_last_10s = errorsInLast10s()
       ps.addNote(n)
       undoStack.push({ kind: 'note', id: n.id })
       onAnnotationMutation()
@@ -823,6 +846,7 @@ async function main(): Promise<void> {
     textSurface.removeEventListener('click', onTextSurfaceClick)
     selDelBtn.removeEventListener('click', onSelDelClick)
     window.removeEventListener('keydown', onKeyDown, true)
+    window.removeEventListener('__annotate_collector_entry', onCollectorEntry)
     overlay.hostEl.removeEventListener('annotate:panel', onPanel)
     overlay.hostEl.removeEventListener('annotate:tool', onTool)
     overlay.hostEl.removeEventListener('annotate:minimize', onMinimize)
