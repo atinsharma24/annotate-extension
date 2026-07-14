@@ -3,7 +3,13 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <!-- v1.6 build-identity convention (CAPTURE.md): capture must read this. -->
+  <meta name="build-sha" content="e2ebuildsha1234567" />
   <title>Acme Pricing</title>
+  <!-- Deterministic console noise: the collector (document_start) must already
+       be wrapping console.error when this runs, so the captured console_log
+       carries it. -->
+  <script>console.error('e2e fixture error: payment widget failed to mount')</script>
   <style>
     * { box-sizing: border-box; }
     body {

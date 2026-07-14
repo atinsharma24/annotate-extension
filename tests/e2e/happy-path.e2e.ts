@@ -84,6 +84,12 @@ test('annotate → capture → publish produces a valid, re-resolvable bundle (K
     )
 
     // --- drive the real controllers -----------------------------------------
+    // v1.6: fire a console.error NOW (post-injection) so the note committed
+    // below is stamped with errors_in_last_10s >= 1 — this exercises the full
+    // path: MAIN-world console wrap → collector entry event → isolated-world
+    // counter → note stamp.
+    await page.evaluate(() => console.error('e2e live error: while annotating'))
+
     // Floating note first, at an empty top-left spot (no pin there yet). v1.5:
     // give it priority 2 so we can assert P2 end-to-end through the bundle.
     expect(
@@ -157,12 +163,24 @@ test('annotate → capture → publish produces a valid, re-resolvable bundle (K
     const ann = JSON.parse(strFromU8(files['annotations.json']!)) as {
       schema_version: string
       pages: {
+        build: { sha: string | null; source: string | null } | null
+        environment: string | null
+        console_log: { kind: string; message: string }[] | null
         elements: { selector: string; text_excerpt: string }[]
         drawings: { type: string; points: [number, number][] }[]
-        notes: { text: string; priority?: number }[]
+        notes: { text: string; priority?: number; errors_in_last_10s?: number }[]
       }[]
     }
-    expect(ann.schema_version).toBe('1.2')
+    expect(ann.schema_version).toBe('1.3')
+
+    // --- v1.6 context: build identity, environment, console_log --------------
+    const page01 = ann.pages[0]!
+    expect(page01.build).toEqual({ sha: 'e2ebuildsha1234567', source: 'meta' })
+    expect(page01.environment).toBe('local')
+    expect(Array.isArray(page01.console_log), 'console_log should be populated').toBe(true)
+    const messages = page01.console_log!.map((e) => e.message)
+    expect(messages.some((m) => m.includes('e2e fixture error'))).toBe(true)
+    expect(messages.some((m) => m.includes('e2e live error'))).toBe(true)
 
     const allElements = ann.pages.flatMap((p) => p.elements)
     expect(allElements.length).toBeGreaterThanOrEqual(5)
@@ -175,6 +193,8 @@ test('annotate → capture → publish produces a valid, re-resolvable bundle (K
     const cramped = allNotes.find((n) => n.text.includes('feels cramped'))
     expect(cramped, 'the floating note should be in the bundle').toBeTruthy()
     expect(cramped!.priority).toBe(2)
+    // v1.6: the live error fired < 10s before the note was committed.
+    expect(cramped!.errors_in_last_10s).toBeGreaterThanOrEqual(1)
 
     // v1.1: the rect we drew exports as a 2-point 'rect' drawing.
     const allDrawings = ann.pages.flatMap((p) => p.drawings)
@@ -205,6 +225,21 @@ test('annotate → capture → publish produces a valid, re-resolvable bundle (K
     // v1.5 priority: a "## Priorities" summary section plus the inline [P2] tag.
     expect(notesMd).toContain('## Priorities')
     expect(notesMd).toContain('[P2]')
+    // v1.6: page header context line (short sha · environment · error count).
+    expect(notesMd).toContain('build e2ebuil · local ·')
+
+    // v1.6: bundle manifest routes downstream agents without annotations.json.
+    const bundleManifest = JSON.parse(strFromU8(files['manifest.json']!)) as {
+      source: string
+      pages: { page_id: string; environment: string | null; build_sha: string | null; error_count: number }[]
+    }
+    expect(bundleManifest.source).toBe('extension')
+    expect(bundleManifest.pages[0]).toMatchObject({
+      page_id: 'page-01',
+      environment: 'local',
+      build_sha: 'e2ebuildsha1234567',
+    })
+    expect(bundleManifest.pages[0]!.error_count).toBeGreaterThanOrEqual(2)
   } finally {
     await ctx.close()
   }
