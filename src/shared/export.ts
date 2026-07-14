@@ -1,5 +1,6 @@
 // src/shared/export.ts
 import type { Session, PageEntry } from './types'
+import { countErrors } from './context'
 
 /**
  * Human-facing page id assigned at EXPORT time from array order: `page-01`,
@@ -16,15 +17,36 @@ export function exportPageId(index: number): string {
 
 export function buildAnnotationsJson(s: Session): string {
   return JSON.stringify({
-    schema_version: '1.2',
+    // 1.3 (v1.6): adds per-page build/environment/console_log + per-note
+    // errors_in_last_10s, and the manifest page index. Additive only — 1.2
+    // consumers keep parsing. (1.2 added note priority; 1.1 was the original.)
+    schema_version: '1.3',
     session_id: s.id,
     created_at: s.created_at,
     pages: s.pages.map((p, i) => ({
       ...p,
       page_id: exportPageId(i),
       screenshot: p.screenshot ? `screenshots/${exportPageId(i)}.png` : null,
+      // Pages stored by pre-v1.6 builds lack the context keys entirely —
+      // export them uniformly as explicit nulls.
+      build: p.build ?? null,
+      environment: p.environment ?? null,
+      console_log: p.console_log ?? null,
     })),
   }, null, 2)
+}
+
+/**
+ * One-line page context for notes.md headers and triage at a glance:
+ * `build a3f9c21 · local · 3 console errors`. Unknown build/environment
+ * degrade to the literal `unknown`; the count follows countErrors (everything
+ * but warnings).
+ */
+function contextLine(p: PageEntry): string {
+  const sha = p.build?.sha ? p.build.sha.slice(0, 7) : 'unknown'
+  const env = p.environment ?? 'unknown'
+  const errors = countErrors(p.console_log)
+  return `build ${sha} · ${env} · ${errors} console error${errors === 1 ? '' : 's'}`
 }
 
 function noteLine(p: PageEntry, n: PageEntry['notes'][number]): string {
@@ -63,7 +85,7 @@ export function buildNotesMd(s: Session): string {
     if (p.notes.length === 0) return
     // Heading uses the export-time page number (array index) so it matches the
     // page_id in annotations.json and the screenshot filename for the same page.
-    parts.push(`## ${exportPageId(i)} — ${p.title}`, '', `<${p.url}>`, '')
+    parts.push(`## ${exportPageId(i)} — ${p.title}`, '', `<${p.url}>`, '', contextLine(p), '')
     parts.push(...p.notes.map((n) => noteLine(p, n)), '')
   })
   return parts.join('\n')
@@ -71,9 +93,20 @@ export function buildNotesMd(s: Session): string {
 
 export function buildManifest(s: Session, extVersion: string): string {
   return JSON.stringify({
+    // Downstream agents route on the manifest without parsing annotations.json:
+    // `source` tags the producer, `pages` is a summary index (environment,
+    // build sha, error count per page).
+    source: 'extension',
     session_id: s.id,
     created_at: s.created_at,
     page_count: s.pages.length,
     extension_version: extVersion,
+    pages: s.pages.map((p, i) => ({
+      page_id: exportPageId(i),
+      url: p.url,
+      environment: p.environment ?? null,
+      build_sha: p.build?.sha ?? null,
+      error_count: countErrors(p.console_log),
+    })),
   }, null, 2)
 }
