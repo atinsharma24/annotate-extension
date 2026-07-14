@@ -34,10 +34,12 @@ async function pollForScreenshot(sw: Worker, timeoutMs: number): Promise<boolean
 type TestApi = {
   __annotateTestApi: {
     pinBySelector(sel: string): Promise<boolean>
-    addFloatingNote(vx: number, vy: number, text: string): Promise<boolean>
+    addFloatingNote(vx: number, vy: number, text: string, priority?: 1 | 2 | 3): Promise<boolean>
     addElementNote(pinId: string, text: string): Promise<boolean>
     drawRect(x1: number, y1: number, x2: number, y2: number): Promise<boolean>
     getToolbarVisible(): Promise<boolean>
+    pinBadgeCount(): Promise<number>
+    undo(): Promise<boolean>
     flush(): Promise<void>
   }
 }
@@ -82,9 +84,10 @@ test('annotate → capture → publish produces a valid, re-resolvable bundle (K
     )
 
     // --- drive the real controllers -----------------------------------------
-    // Floating note first, at an empty top-left spot (no pin there yet).
+    // Floating note first, at an empty top-left spot (no pin there yet). v1.5:
+    // give it priority 2 so we can assert P2 end-to-end through the bundle.
     expect(
-      await page.evaluate(() => (window as unknown as TestApi).__annotateTestApi.addFloatingNote(6, 6, 'feels cramped here')),
+      await page.evaluate(() => (window as unknown as TestApi).__annotateTestApi.addFloatingNote(6, 6, 'feels cramped here', 2)),
     ).toBe(true)
 
     // Stable class (hashed class must NOT leak into the selector).
@@ -107,6 +110,22 @@ test('annotate → capture → publish produces a valid, re-resolvable bundle (K
     await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
     await page.waitForTimeout(150)
     expect(await page.evaluate(() => (window as unknown as TestApi).__annotateTestApi.pinBySelector('.faq-cta'))).toBe(true)
+
+    // --- v1.5 last-annotation undo ------------------------------------------
+    // Pin a throwaway element, then undo it via the real toolbar event path.
+    // The live badge count must return to baseline AND the bundle must exclude
+    // it (all pins here land on the one page, so exported element count == pins).
+    const baselinePins = await page.evaluate(() =>
+      (window as unknown as TestApi).__annotateTestApi.pinBadgeCount(),
+    )
+    expect(await page.evaluate(() => (window as unknown as TestApi).__annotateTestApi.pinBySelector('.brand'))).toBe(true)
+    expect(
+      await page.evaluate(() => (window as unknown as TestApi).__annotateTestApi.pinBadgeCount()),
+    ).toBe(baselinePins + 1)
+    expect(await page.evaluate(() => (window as unknown as TestApi).__annotateTestApi.undo())).toBe(true)
+    expect(
+      await page.evaluate(() => (window as unknown as TestApi).__annotateTestApi.pinBadgeCount()),
+    ).toBe(baselinePins)
 
     // Persist the in-memory page entry so annotations are in storage even before
     // the auto-snapshot fires (the auto path flushes again on its own).
@@ -140,12 +159,22 @@ test('annotate → capture → publish produces a valid, re-resolvable bundle (K
       pages: {
         elements: { selector: string; text_excerpt: string }[]
         drawings: { type: string; points: [number, number][] }[]
+        notes: { text: string; priority?: number }[]
       }[]
     }
     expect(ann.schema_version).toBe('1.2')
 
     const allElements = ann.pages.flatMap((p) => p.elements)
     expect(allElements.length).toBeGreaterThanOrEqual(5)
+    // v1.5 undo: the throwaway .brand pin was undone, so the exported element
+    // count equals the pre-throwaway baseline (all pins live on the one page).
+    expect(allElements.length).toBe(baselinePins)
+
+    // v1.5 priority: the floating note carries P2 through the JSON bundle.
+    const allNotes = ann.pages.flatMap((p) => p.notes)
+    const cramped = allNotes.find((n) => n.text.includes('feels cramped'))
+    expect(cramped, 'the floating note should be in the bundle').toBeTruthy()
+    expect(cramped!.priority).toBe(2)
 
     // v1.1: the rect we drew exports as a 2-point 'rect' drawing.
     const allDrawings = ann.pages.flatMap((p) => p.drawings)
@@ -171,7 +200,11 @@ test('annotate → capture → publish produces a valid, re-resolvable bundle (K
     }
 
     // Floating note surfaced in notes.md.
-    expect(strFromU8(files['notes.md']!)).toContain('feels cramped here')
+    const notesMd = strFromU8(files['notes.md']!)
+    expect(notesMd).toContain('feels cramped here')
+    // v1.5 priority: a "## Priorities" summary section plus the inline [P2] tag.
+    expect(notesMd).toContain('## Priorities')
+    expect(notesMd).toContain('[P2]')
   } finally {
     await ctx.close()
   }

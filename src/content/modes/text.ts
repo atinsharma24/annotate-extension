@@ -123,6 +123,22 @@ export class TextController {
     this.pending = null
   }
 
+  /** True while a note editor is open (its textarea owns keyboard input). */
+  get isEditing(): boolean {
+    return this.editorEl !== null
+  }
+
+  /**
+   * Set the priority for the currently-open editor (null clears it), repainting
+   * the chips. No-op when no editor is open. Used by the E2E test bridge to drive
+   * a prioritized note without synthesizing keystrokes.
+   */
+  setPendingPriority(priority: 1 | 2 | 3 | null): void {
+    if (!this.editorEl) return
+    this.pendingPriority = priority
+    this.updatePriorityChips?.()
+  }
+
   /** Re-render every persisted note (used on rehydration). */
   renderAll(): void {
     for (const el of Array.from(

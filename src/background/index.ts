@@ -409,8 +409,9 @@ if (__E2E__) {
       })
     ;(window as unknown as { __annotateTestApi: unknown }).__annotateTestApi = {
       pinBySelector: (sel: string) => call('pinBySelector', [sel]),
-      addFloatingNote: (vx: number, vy: number, text: string) =>
-        call('addFloatingNote', [vx, vy, text]),
+      addFloatingNote: (vx: number, vy: number, text: string, priority?: 1 | 2 | 3) =>
+        call('addFloatingNote', [vx, vy, text, priority]),
+      undo: () => call('undo', []),
       addElementNote: (pinId: string, text: string) => call('addElementNote', [pinId, text]),
       drawRect: (x1: number, y1: number, x2: number, y2: number) =>
         call('drawRect', [x1, y1, x2, y2]),

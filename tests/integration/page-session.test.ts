@@ -193,6 +193,44 @@ describe('PageSession (URL-keyed continuity)', () => {
     expect(s!.pages[0]!.notes[0]!.text).toBe('edited text')
   })
 
+  it('editNoteInPage sets, clears, and leaves priority alone (tri-state)', async () => {
+    await createSession()
+    const ps = await PageSession.init('https://a.com/x', 'X')
+    ps.addNote(note('N1', 'hi'))
+    // Set.
+    ps.editNoteInPage(ps.page.page_id, 'N1', 'hi', 2)
+    expect(ps.page.notes[0]!.priority).toBe(2)
+    // Omit (undefined) → priority untouched.
+    ps.editNoteInPage(ps.page.page_id, 'N1', 'hi again')
+    expect(ps.page.notes[0]!.priority).toBe(2)
+    // Clear (null) → key removed, not left as undefined.
+    ps.editNoteInPage(ps.page.page_id, 'N1', 'hi again', null)
+    expect(ps.page.notes[0]!).not.toHaveProperty('priority')
+    await ps.flush()
+    const s = await loadSession()
+    expect(s!.pages[0]!.notes[0]!).not.toHaveProperty('priority')
+  })
+
+  it('removeElementCascade drops the element and its attached notes, returns ids', async () => {
+    await createSession()
+    const ps = await PageSession.init('https://a.com/x', 'X')
+    ps.addPinned({
+      id: 'E1', selector: '.x', tag: 'div', element_id: null, classes: [],
+      bbox_viewport: { x: 0, y: 0, w: 1, h: 1 }, bbox_document: { x: 0, y: 0, w: 1, h: 1 },
+      text_excerpt: '', computed_css: {}, parent_layout: {},
+    })
+    ps.addNote({ id: 'N1', attached_to: 'E1', text: 'on E1' })
+    ps.addNote({ id: 'N2', attached_to: null, anchor: { x: 1, y: 1 }, text: 'floating' })
+    const removed = ps.removeElementCascade(ps.page.page_id, 'E1')
+    expect(removed).toEqual(['N1'])
+    expect(ps.page.elements).toHaveLength(0)
+    expect(ps.page.notes.map((n) => n.id)).toEqual(['N2'])
+    await ps.flush()
+    const s = await loadSession()
+    expect(s!.pages[0]!.elements).toHaveLength(0)
+    expect(s!.pages[0]!.notes.map((n) => n.id)).toEqual(['N2'])
+  })
+
   it('updateDrawing replaces the points of a drawing in the current page', async () => {
     await createSession()
     const ps = await PageSession.init('https://a.com/x', 'X')

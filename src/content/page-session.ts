@@ -97,6 +97,23 @@ export class PageSession {
   }
 
   /**
+   * Remove a pinned element from `pageId` AND cascade-remove every note whose
+   * `attached_to` is that element — a note referencing a deleted element id would
+   * be an orphan pointing at a dead anchor. Returns the ids of the notes removed
+   * so the caller can rerender the note layer and describe the undo. Used by the
+   * undo path and by the panel's element-delete (kept consistent).
+   */
+  removeElementCascade(pageId: string, id: string): string[] {
+    const page = this.session.pages.find((p) => p.page_id === pageId)
+    if (!page) return []
+    page.elements = page.elements.filter((e) => e.id !== id)
+    const removed = page.notes.filter((n) => n.attached_to === id).map((n) => n.id)
+    if (removed.length > 0) page.notes = page.notes.filter((n) => n.attached_to !== id)
+    this.markDirty()
+    return removed
+  }
+
+  /**
    * Remove an annotation from ANY page in the session by id (works for the
    * current page too). Used by the session review panel, whose deletes may
    * target pages the user isn't currently on.
@@ -110,13 +127,21 @@ export class PageSession {
     this.markDirty()
   }
 
-  /** Edit a note's text on ANY page in the session (data-only; safe off-page). */
-  editNoteInPage(pageId: string, id: string, text: string): void {
+  /**
+   * Edit a note's text (and optionally its priority) on ANY page in the session
+   * (data-only; safe off-page). `priority` is tri-state: omit (undefined) to
+   * leave priority untouched, pass 1|2|3 to set it, or null to clear it.
+   */
+  editNoteInPage(pageId: string, id: string, text: string, priority?: 1 | 2 | 3 | null): void {
     const page = this.session.pages.find((p) => p.page_id === pageId)
     if (!page) return
     const note = page.notes.find((n) => n.id === id)
     if (!note) return
     note.text = text
+    if (priority !== undefined) {
+      if (priority === null) delete note.priority
+      else note.priority = priority
+    }
     this.markDirty()
   }
 

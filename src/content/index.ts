@@ -13,6 +13,7 @@ import { SelectController } from './modes/select'
 import { TextController } from './modes/text'
 import { createPanel, type Panel, type JumpKind } from './panel'
 import { createDebouncer } from './lib/debounce'
+import { UndoStack, undoFlashLabel, type UndoKind } from './lib/undo-stack'
 
 // Entry point. The CRXJS content-script loader calls this exported `onExecute`
 // on EVERY chrome.scripting.executeScript into a tab — including a re-injection
@@ -161,11 +162,19 @@ async function main(): Promise<void> {
   })
   layer.appendChild(textSurface)
 
+  // --- last-annotation undo (v1.5) -----------------------------------------
+  // Per-page stack of creation events. Pushed only from the deps below that add a
+  // NEW annotation (fresh pins, committed notes incl. the auto-note cadence,
+  // finished drawings). Moves/edits are deliberately NOT tracked. Reset on URL
+  // change (per-page undo). Popped by performUndo() below.
+  const undoStack = new UndoStack()
+
   // --- controllers (PageSession-backed deps) -------------------------------
   const drawController = new DrawController({
     getDrawings: () => ps.page.drawings,
     addDrawing: (d) => {
       ps.addDrawing(d)
+      undoStack.push({ kind: 'drawing', id: d.id })
       onAnnotationMutation()
     },
     removeLast: () => {
@@ -189,6 +198,7 @@ async function main(): Promise<void> {
     getPinned: () => ps.page.elements,
     addPinned: (e) => {
       ps.addPinned(e)
+      undoStack.push({ kind: 'element', id: e.id })
       onAnnotationMutation()
       // Pin→note cadence: addPinned only fires on FRESH pins, so open a note
       // editor attached to the new pin. Esc or an empty commit skips it and the
@@ -207,6 +217,7 @@ async function main(): Promise<void> {
     getNotes: () => ps.page.notes,
     addNote: (n) => {
       ps.addNote(n)
+      undoStack.push({ kind: 'note', id: n.id })
       onAnnotationMutation()
     },
     nextId: () => ps.nextId('N'),
@@ -321,6 +332,16 @@ async function main(): Promise<void> {
   // when already browsing or while typing (the editor's own Esc cancels there).
   // Delete/Backspace deletes the selected shape — only in draw mode.
   const onKeyDown = (e: KeyboardEvent): void => {
+    // Cmd/Ctrl+Z → last-annotation undo (same path as the toolbar ↩). Guarded so
+    // it never steals a text field's native undo: typingInField covers page
+    // inputs AND the shadow note/panel editors, so while the note editor is open
+    // plain textarea undo wins there.
+    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && (e.key === 'z' || e.key === 'Z')) {
+      if (typingInField(e)) return
+      e.preventDefault()
+      performUndo()
+      return
+    }
     if (e.key === 'Escape') {
       if (overlay.mode === 'browse') return
       if (typingInField(e)) return
@@ -393,8 +414,11 @@ async function main(): Promise<void> {
         getSession: () => ps.session,
         getCurrentPageId: () => ps.page.page_id,
         onDeleteElement: (pageId, id) => {
-          ps.removeFromPage(pageId, 'elements', id)
+          // Cascade: removing an element drops its attached notes too (kept
+          // consistent with the undo path — no orphan notes on a dead element).
+          const removedNotes = ps.removeElementCascade(pageId, id)
           afterPanelDelete(pageId, 'elements')
+          if (removedNotes.length > 0) afterPanelDelete(pageId, 'notes')
         },
         onDeleteDrawing: (pageId, id) => {
           ps.removeFromPage(pageId, 'drawings', id)
@@ -404,8 +428,8 @@ async function main(): Promise<void> {
           ps.removeFromPage(pageId, 'notes', id)
           afterPanelDelete(pageId, 'notes')
         },
-        onEditNote: (pageId, id, text) => {
-          ps.editNoteInPage(pageId, id, text)
+        onEditNote: (pageId, id, text, priority) => {
+          ps.editNoteInPage(pageId, id, text, priority)
           if (pageId === ps.page.page_id) textController.renderAll()
           onAnnotationMutation()
           panel?.refresh()
@@ -495,8 +519,44 @@ async function main(): Promise<void> {
   overlay.onModeChange(applyMode)
 
   // --- toolbar actions (CustomEvents on the host) --------------------------
+  // True last-annotation undo (v1.5): pop the most recent LIVE creation on the
+  // CURRENT page and remove it via its own removal path, rerendering just the
+  // affected controller. Panel/× may have already deleted the popped id — the
+  // stack skips dead entries. Undoing a pinned element cascades its attached
+  // notes (a note pointing at a dead element id would be an orphan).
+  const isLive = (kind: UndoKind, id: string): boolean => {
+    if (kind === 'element') return ps.page.elements.some((e) => e.id === id)
+    if (kind === 'note') return ps.page.notes.some((n) => n.id === id)
+    return ps.page.drawings.some((d) => d.id === id)
+  }
+  const attachedNoteIds = (elementId: string): string[] =>
+    ps.page.notes.filter((n) => n.attached_to === elementId).map((n) => n.id)
+
+  const performUndo = (): void => {
+    const popped = undoStack.pop({ isLive, attachedNoteIds })
+    if (!popped) {
+      flashStatus('Nothing to undo')
+      return
+    }
+    const { entry, cascadeNoteIds } = popped
+    if (entry.kind === 'element') {
+      ps.removeElementCascade(ps.page.page_id, entry.id)
+      selectController.renderAll()
+      if (cascadeNoteIds.length > 0) textController.renderAll()
+    } else if (entry.kind === 'note') {
+      ps.removeNote(entry.id)
+      textController.renderAll()
+    } else {
+      ps.removeFromPage(ps.page.page_id, 'drawings', entry.id)
+      drawController.select(null)
+      drawController.renderAll()
+    }
+    onAnnotationMutation()
+    flashStatus(undoFlashLabel(popped))
+  }
+
   const onUndo = (): void => {
-    drawController.undo()
+    performUndo()
   }
 
   // Silent re-snapshot of the CURRENT page (panel action). No out-of-viewport
@@ -653,6 +713,8 @@ async function main(): Promise<void> {
     // annotation and repaint from the (re)bound entry — returning to a page shows
     // its feedback again; leaving hides it.
     await ps.onUrlChange(location.href, document.title)
+    // Undo is per-page: the events on the stack belong to the page we just left.
+    undoStack.clear()
     rerenderAll()
     updateStatus() // also refreshes the panel if it's open
     if (panel && panel.isOpen) panel.refresh()
@@ -845,9 +907,16 @@ function installTestApi(
       selectController.pinElement(el)
       return true
     }) as (...args: never[]) => unknown,
-    addFloatingNote: ((vx: number, vy: number, text: string): boolean => {
+    addFloatingNote: ((vx: number, vy: number, text: string, priority?: 1 | 2 | 3): boolean => {
       textController.beginNote(vx, vy)
+      if (priority) textController.setPendingPriority(priority)
       textController.commitNote(text)
+      return true
+    }) as (...args: never[]) => unknown,
+    // Drive the real undo via the SAME event path the toolbar ↩ uses, so the E2E
+    // exercises the wiring end-to-end (dispatch → onUndo → performUndo).
+    undo: ((): boolean => {
+      overlay.hostEl.dispatchEvent(new CustomEvent('annotate:undo'))
       return true
     }) as (...args: never[]) => unknown,
     addElementNote: ((pinId: string, text: string): boolean => {
