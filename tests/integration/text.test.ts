@@ -250,4 +250,67 @@ describe('TextController', () => {
     expect(editor!.style.left).toBe('248px')
     expect(editor!.style.top).toBe('120px')
   })
+
+  it('renderNote for a far-right element places the note fully inside page width (flips left)', () => {
+    Object.defineProperty(window, 'innerWidth', { value: 1000, configurable: true })
+    Object.defineProperty(window, 'innerHeight', { value: 2000, configurable: true })
+    const layer2 = document.createElement('div')
+    ctl = new TextController({
+      getNotes: () => notes,
+      addNote: (n) => notes.push(n),
+      nextId: () => 'N1',
+      findPinnedAt: () => 'E7',
+      annotationLayer: layer2,
+      // Element hugs the right edge: bbox.x + bbox.w = 1000.
+      getElementBbox: (id) => (id === 'E7' ? { x: 960, y: 120, w: 40, h: 30 } : null),
+    })
+    ctl.beginNote(10, 10)
+    ctl.commitNote('right-edge element')
+    const box = layer2.querySelector('[data-note-id]') as HTMLElement
+    expect(box).not.toBeNull()
+    // RIGHT (960+40+8=1008 → +240 = 1248 > 1000) overflows, so it flips LEFT:
+    // x = 960 - 240 - 8 = 712, y = bbox.y = 120.
+    const left = parseFloat(box.style.left)
+    expect(box.style.left).toBe('712px')
+    expect(box.style.top).toBe('120px')
+    // Fully inside the page width (nominal note width 240).
+    expect(left + 240).toBeLessThanOrEqual(1000)
+  })
+
+  it('editor for a far-right element opens to the LEFT of the element', () => {
+    Object.defineProperty(window, 'innerWidth', { value: 1000, configurable: true })
+    Object.defineProperty(window, 'innerHeight', { value: 2000, configurable: true })
+    const layer2 = document.createElement('div')
+    ctl = new TextController({
+      getNotes: () => notes,
+      addNote: (n) => notes.push(n),
+      nextId: () => 'N1',
+      findPinnedAt: () => null,
+      annotationLayer: layer2,
+      getElementBbox: (id) => (id === 'E7' ? { x: 960, y: 120, w: 40, h: 30 } : null),
+    })
+    ctl.beginNoteFor('E7')
+    const editor = layer2.querySelector('.annotate-note-editor') as HTMLElement
+    expect(editor).not.toBeNull()
+    // RIGHT (960+40+8=1008 → +280 = 1288 > 1000) overflows → flips LEFT:
+    // x = 960 - 280 - 8 = 672 (< bbox.x = 960), y = 120.
+    expect(editor.style.left).toBe('672px')
+    expect(editor.style.top).toBe('120px')
+    expect(parseFloat(editor.style.left)).toBeLessThan(960)
+  })
+
+  it('floating note render near the right edge is clamped; stored anchor stays raw', () => {
+    Object.defineProperty(window, 'innerWidth', { value: 1000, configurable: true })
+    Object.defineProperty(window, 'innerHeight', { value: 2000, configurable: true })
+    // Raw click point sits near the right edge — would clip if rendered as-is.
+    notes.push({ id: 'N4', attached_to: null, anchor: { x: 990, y: 50 }, text: 'edge note' })
+    ctl.renderAll()
+    const box = layer.querySelector('[data-note-id="N4"]') as HTMLElement
+    expect(box).not.toBeNull()
+    // Clamp: x = min(990, 1000 - 240 - 8 = 752) = 752; top stays anchor.y.
+    expect(box.style.left).toBe('752px')
+    expect(box.style.top).toBe('50px')
+    // The STORED anchor is untouched — export coordinates keep the raw point.
+    expect(notes[0]!.anchor).toEqual({ x: 990, y: 50 })
+  })
 })

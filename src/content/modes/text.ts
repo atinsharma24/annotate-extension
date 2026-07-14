@@ -1,6 +1,7 @@
 // src/content/modes/text.ts
 import type { BBox, Note } from '../../shared/types'
 import { viewportToDoc, type Point } from '../../shared/coords'
+import { placeBeside } from '../lib/placement'
 
 export interface TextDeps {
   getNotes: () => Note[]
@@ -28,6 +29,18 @@ export interface TextDeps {
 // .annotate-note-editor width/height budget).
 const EDITOR_W = 280
 const EDITOR_H = 140
+// Nominal footprint used by placeBeside for the attached-note editor. Height is
+// the fuller budget (chips + hint + actions can wrap) so a right-edge element
+// flips the editor to a side that genuinely fits.
+const EDITOR_BOX_H = 160
+
+// Nominal footprint for an element-attached note box when its real rendered
+// size can't be measured (headless / offset* == 0). Width matches the note
+// box's max-width; height is a representative single-/double-line footprint.
+const NOTE_NOMINAL_W = 240
+const NOTE_NOMINAL_H = 80
+// Gutter kept between a clamped floating note's right edge and the page edge.
+const FLOATING_GAP = 8
 
 // Priority palette (P1 highest). styles.ts is owned by another agent, so these
 // live inline here: P1 red, P2 orange, P3 slate gray.
@@ -294,12 +307,33 @@ export class TextController {
   }
 
   /**
-   * Document-space top-left for the editor, clamped to the current viewport so
-   * it can't open off-screen. Floating notes anchor at the click point (already
-   * document coords); element-attached notes open just past the element's bbox
-   * right edge, matching renderNote's placement.
+   * Page bounds in DOCUMENT coordinates, used for position-aware placement.
+   * Width is the layout (client) width so notes never force horizontal scroll;
+   * height is the full scroll height so "below" almost always fits on tall
+   * pages. Falls back to the viewport when a headless environment reports 0.
+   */
+  private pageDims(): { width: number; height: number } {
+    const de = document.documentElement
+    const width = de?.clientWidth || window.innerWidth || 0
+    const height = de?.scrollHeight || window.innerHeight || 0
+    return { width, height }
+  }
+
+  /**
+   * Document-space top-left for the editor. Element-attached editors use
+   * position-aware placement (placeBeside): they flip to the LEFT/BELOW/ABOVE
+   * of the element when the RIGHT side would run off the page, matching
+   * renderNote. Floating editors anchor at the click point (already document
+   * coords), clamped to the current viewport so they can't open off-screen.
    */
   private editorDocPosition(pending: PendingNote): Point {
+    if (pending.attachedTo && this.deps.getElementBbox) {
+      const bbox = this.deps.getElementBbox(pending.attachedTo)
+      if (bbox) {
+        return placeBeside(bbox, { w: EDITOR_W, h: EDITOR_BOX_H }, this.pageDims())
+      }
+    }
+
     const sx = window.scrollX ?? 0
     const sy = window.scrollY ?? 0
     const vw = window.innerWidth ?? 0
@@ -310,12 +344,6 @@ export class TextController {
     if (pending.anchor) {
       docX = pending.anchor.x
       docY = pending.anchor.y
-    } else if (pending.attachedTo && this.deps.getElementBbox) {
-      const bbox = this.deps.getElementBbox(pending.attachedTo)
-      if (bbox) {
-        docX = bbox.x + bbox.w + 8
-        docY = bbox.y
-      }
     }
 
     // Clamp within the viewport at open time; never left/above the scroll origin.
@@ -332,21 +360,6 @@ export class TextController {
     box.setAttribute('data-note-id', note.id)
     if (note.attached_to) box.setAttribute('data-attached-to', note.attached_to)
     box.style.position = 'absolute'
-    if (note.anchor) {
-      // Floating note: absolute in document space inside the annotation layer.
-      box.style.left = `${note.anchor.x}px`
-      box.style.top = `${note.anchor.y}px`
-    } else if (note.attached_to && this.deps.getElementBbox) {
-      // Element-attached note: sit it just to the right of the element's
-      // document-space bbox (same coordinate space the annotation layer uses).
-      const bbox = this.deps.getElementBbox(note.attached_to)
-      if (bbox) {
-        box.style.left = `${bbox.x + bbox.w + 8}px`
-        box.style.top = `${bbox.y}px`
-      }
-    }
-    // Without a resolvable bbox (no dep, or element gone) the note keeps the
-    // layer's default flow; the data-attached-to attribute remains the hook.
 
     const badge = document.createElement('span')
     badge.className = 'annotate-note-badge'
@@ -391,5 +404,43 @@ export class TextController {
     if (priorityChip) box.append(badge, priorityChip, body, del)
     else box.append(badge, body, del)
     this.deps.annotationLayer.appendChild(box)
+
+    // Position AFTER append so the box's real rendered size is measurable
+    // (offsetWidth/Height). Placement uses that size when available and falls
+    // back to the nominal footprint in headless contexts where offset* is 0.
+    this.positionNote(box, note)
+  }
+
+  /**
+   * Place an already-appended note box in document space.
+   *  - Floating notes anchor at their stored click point, but the RENDER x is
+   *    clamped so a note near the right edge can't clip off-screen. The stored
+   *    anchor stays the raw point (export coordinates are unchanged).
+   *  - Element-attached notes use position-aware placement (placeBeside): they
+   *    flip to the LEFT/BELOW/ABOVE of the element when the RIGHT side lacks room.
+   *  - Without a resolvable bbox (no dep, or element gone) an attached note keeps
+   *    the layer's default flow; the data-attached-to attribute remains the hook.
+   */
+  private positionNote(box: HTMLElement, note: Note): void {
+    const noteW = box.offsetWidth || NOTE_NOMINAL_W
+    const noteH = box.offsetHeight || NOTE_NOMINAL_H
+
+    if (note.anchor) {
+      const { width } = this.pageDims()
+      const maxX = width - noteW - FLOATING_GAP
+      const x = maxX >= 0 ? Math.max(0, Math.min(note.anchor.x, maxX)) : note.anchor.x
+      box.style.left = `${x}px`
+      box.style.top = `${note.anchor.y}px`
+      return
+    }
+
+    if (note.attached_to && this.deps.getElementBbox) {
+      const bbox = this.deps.getElementBbox(note.attached_to)
+      if (bbox) {
+        const { x, y } = placeBeside(bbox, { w: noteW, h: noteH }, this.pageDims())
+        box.style.left = `${x}px`
+        box.style.top = `${y}px`
+      }
+    }
   }
 }
