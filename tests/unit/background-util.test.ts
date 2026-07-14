@@ -5,6 +5,7 @@ import {
   zipToDataUrl,
   prunEmptyPages,
   mergeCaptureIntoSession,
+  backfillEnvironments,
 } from '../../src/background/util'
 import type { PageEntry, PinnedElement, Session } from '../../src/shared/types'
 
@@ -211,5 +212,58 @@ describe('mergeCaptureIntoSession', () => {
     const merged = mergeCaptureIntoSession(fresh, capturedPage)!
     expect(merged.pages[0]!.drawings).toHaveLength(1)
     expect(merged.pages[0]!.screenshot).toBe('shot')
+  })
+})
+
+describe('mergeCaptureIntoSession — v1.6 context fields', () => {
+  it('copies build, environment, console_log, collector_error onto the fresh page', () => {
+    const log = [{ ts: 't', kind: 'console.error' as const, message: 'boom' }]
+    const capturedPage = makePage('page-01', {
+      screenshot: 'shot',
+      build: { sha: 'abc1234def', source: 'meta' },
+      environment: 'local',
+      console_log: log,
+      collector_error: 'partial: snapshot failed',
+    })
+    const fresh = makeSession([makePage('page-01')])
+    const merged = mergeCaptureIntoSession(fresh, capturedPage)!
+    const p = merged.pages[0]!
+    expect(p.build).toEqual({ sha: 'abc1234def', source: 'meta' })
+    expect(p.environment).toBe('local')
+    expect(p.console_log).toEqual(log)
+    expect(p.collector_error).toBe('partial: snapshot failed')
+  })
+
+  it('clears a stale collector_error when the captured page has none', () => {
+    const capturedPage = makePage('page-01', {
+      build: { sha: null, source: null }, environment: 'unknown', console_log: [],
+    })
+    const fresh = makeSession([makePage('page-01', { collector_error: 'old failure' })])
+    const merged = mergeCaptureIntoSession(fresh, capturedPage)!
+    expect('collector_error' in merged.pages[0]!).toBe(false)
+  })
+})
+
+describe('backfillEnvironments', () => {
+  const cfg = { staging: [], production: ['example.com'] }
+
+  it('classifies pages whose environment is still null (uncaptured pages)', () => {
+    const s = makeSession([
+      makePage('page-01', { url: 'http://localhost:3000/a', environment: null }),
+      makePage('page-02', { url: 'https://app.example.com/b' }), // legacy: field absent
+    ])
+    const out = backfillEnvironments(s, cfg)
+    expect(out.pages[0]!.environment).toBe('local')
+    expect(out.pages[1]!.environment).toBe('production')
+  })
+
+  it('leaves capture-time classifications untouched and does not mutate the input', () => {
+    const s = makeSession([makePage('page-01', { url: 'http://localhost:3000/', environment: 'staging' })])
+    const out = backfillEnvironments(s, cfg)
+    expect(out.pages[0]!.environment).toBe('staging')
+    const s2 = makeSession([makePage('page-01', { url: 'http://localhost:3000/', environment: null })])
+    const out2 = backfillEnvironments(s2, cfg)
+    expect(s2.pages[0]!.environment).toBeNull()
+    expect(out2.pages[0]!.environment).toBe('local')
   })
 })

@@ -2,7 +2,7 @@
 // Pure capture-orchestration logic for the background service worker.
 // Chrome APIs are injected via CaptureDeps so this module is unit-testable
 // (design doc §3 capture flow, §5 restricted pages).
-import type { PageEntry } from '../shared/types'
+import type { BuildInfo, Environment, LogEntry, PageEntry } from '../shared/types'
 
 /** Viewport metadata stamped onto a page entry at capture time. */
 export interface Viewport {
@@ -11,12 +11,24 @@ export interface Viewport {
   dpr: number
 }
 
+/** Build identity + collector snapshot read from the page's MAIN world at
+ *  capture time (v1.6). `console_log: null` + `collector_error` means the
+ *  collector wasn't reachable — nulls, never a failed capture. */
+export interface PageContext {
+  build: BuildInfo
+  console_log: LogEntry[] | null
+  collector_error?: string
+}
+
 /**
  * Dependencies for `capturePage`. The background wiring (src/background/index.ts)
  * implements these with real Chrome APIs:
  * - sendToTab   → chrome.tabs.sendMessage
  * - captureTab  → chrome.tabs.captureVisibleTab(windowId, { format: 'png' })
  * - checkSelectors → chrome.scripting.executeScript mapping selector → boolean
+ * - getPageContext → chrome.scripting.executeScript (world: MAIN) reading the
+ *                    build-sha meta tag / window.__BUILD_SHA__ + collector snapshot
+ * - getEnvironment → classifyEnvironment(url, await loadEnvConfig())
  * - now         → () => new Date().toISOString()
  */
 export interface CaptureDeps {
@@ -26,6 +38,8 @@ export interface CaptureDeps {
     tabId: number,
     selectors: { id: string; selector: string }[],
   ) => Promise<Record<string, boolean>>
+  getPageContext: (tabId: number) => Promise<PageContext>
+  getEnvironment: (url: string) => Promise<Environment>
   now: () => string
 }
 
@@ -76,7 +90,28 @@ export async function capturePage(
     else delete el.stale
   }
 
+  // v1.6 context: build identity + collector snapshot + environment. Both deps
+  // are defensively caught here too — context is additive metadata and must
+  // never fail a capture that already has its screenshot (nulls, not crashes).
+  let ctx: PageContext
+  try {
+    ctx = await deps.getPageContext(tabId)
+  } catch (err) {
+    ctx = { build: { sha: null, source: null }, console_log: null, collector_error: String(err) }
+  }
+  let environment: Environment
+  try {
+    environment = await deps.getEnvironment(page.url)
+  } catch {
+    environment = 'unknown'
+  }
+
   page.screenshot = screenshot
   page.captured_at = deps.now()
   page.viewport = viewport
+  page.build = ctx.build
+  page.console_log = ctx.console_log
+  if (ctx.collector_error === undefined) delete page.collector_error
+  else page.collector_error = ctx.collector_error
+  page.environment = environment
 }

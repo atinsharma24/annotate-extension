@@ -216,6 +216,12 @@ export class PageSession {
     entry.screenshot = sp.screenshot
     entry.captured_at = sp.captured_at
     entry.viewport = sp.viewport
+    // v1.6 context fields are background-owned like the three above.
+    entry.build = sp.build ?? null
+    entry.environment = sp.environment ?? null
+    entry.console_log = sp.console_log ?? null
+    if (sp.collector_error === undefined) delete entry.collector_error
+    else entry.collector_error = sp.collector_error
     const storedEls = new Map(sp.elements.map((e) => [e.id, e]))
     for (const el of entry.elements) {
       const se = storedEls.get(el.id)

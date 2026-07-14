@@ -249,4 +249,27 @@ describe('PageSession (URL-keyed continuity)', () => {
     await ps.flush()
     expect(await loadSession()).toBeNull()
   })
+
+  it('flush preserves background-written v1.6 context fields (build/environment/console_log)', async () => {
+    await createSession()
+    const ps = await PageSession.init('https://a.com/x', 'X')
+    ps.addNote(note('N1', 'hi'))
+    await ps.flush()
+    // simulate background CAPTURE_PAGE stamping the context fields
+    const stored = (await loadSession())!
+    stored.pages[0]!.build = { sha: 'abc1234def', source: 'meta' }
+    stored.pages[0]!.environment = 'local'
+    stored.pages[0]!.console_log = [{ ts: 't', kind: 'console.error', message: 'boom' }]
+    stored.pages[0]!.collector_error = 'partial'
+    await saveSession(stored)
+    // content mutates and flushes again — must NOT clobber the context fields
+    ps.addNote(note('N2', 'more'))
+    await ps.flush()
+    const after = (await loadSession())!
+    expect(after.pages[0]!.build).toEqual({ sha: 'abc1234def', source: 'meta' })
+    expect(after.pages[0]!.environment).toBe('local')
+    expect(after.pages[0]!.console_log).toEqual([{ ts: 't', kind: 'console.error', message: 'boom' }])
+    expect(after.pages[0]!.collector_error).toBe('partial')
+    expect(after.pages[0]!.notes.map((n) => n.text)).toEqual(['hi', 'more'])
+  })
 })
