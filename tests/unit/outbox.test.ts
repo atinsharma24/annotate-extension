@@ -7,6 +7,8 @@ import {
   clearOutbox,
   nextDelayMs,
   markFailure,
+  reconcileAlarmWhen,
+  isSameJob,
   BACKOFF_MINUTES,
   MAX_ATTEMPTS,
   type OutboxJob,
@@ -74,6 +76,46 @@ describe('markFailure', () => {
     const next = markFailure(job({ attempts: MAX_ATTEMPTS }), { message: 'x', retryable: true }, NOW)
     expect(next.state).toBe('dead')
     expect(next.attempts).toBe(MAX_ATTEMPTS + 1)
+  })
+})
+
+describe('reconcileAlarmWhen', () => {
+  const NOW = 1_000_000
+
+  it('returns null when there is no job', () => {
+    expect(reconcileAlarmWhen(null, NOW)).toBeNull()
+  })
+
+  it('returns null for a dead job (never re-arm)', () => {
+    expect(reconcileAlarmWhen(job({ state: 'dead', nextAt: null }), NOW)).toBeNull()
+  })
+
+  it('honors a future nextAt as-is', () => {
+    expect(reconcileAlarmWhen(job({ nextAt: NOW + 60_000 }), NOW)).toBe(NOW + 60_000)
+  })
+
+  it('fires shortly after now for a queued job whose nextAt already passed (stranded retry)', () => {
+    expect(reconcileAlarmWhen(job({ nextAt: NOW - 5 }), NOW)).toBe(NOW + 5_000)
+  })
+
+  it('fires shortly after now for a queued job with no nextAt', () => {
+    expect(reconcileAlarmWhen(job({ nextAt: null }), NOW)).toBe(NOW + 5_000)
+  })
+})
+
+describe('isSameJob', () => {
+  it('matches on session id, not object identity', () => {
+    const a = job()
+    expect(isSameJob(a, { ...a, attempts: 99 })).toBe(true)
+  })
+
+  it('is false against null (dismissed slot)', () => {
+    expect(isSameJob(job(), null)).toBe(false)
+  })
+
+  it('is false against a different session (replaced slot)', () => {
+    const other = job({ sessionSnapshot: { ...SNAPSHOT, id: 'sess-2' } })
+    expect(isSameJob(job(), other)).toBe(false)
   })
 })
 

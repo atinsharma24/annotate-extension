@@ -23,6 +23,8 @@ import {
   saveOutbox,
   clearOutbox,
   markFailure,
+  reconcileAlarmWhen,
+  isSameJob,
   type OutboxJob,
 } from './outbox'
 
@@ -425,10 +427,14 @@ export interface SubmitOutcome {
   nextRetryAt?: number
 }
 
-/** Popup-facing error text: keep ApiError messages, prefix nothing else. */
+/**
+ * Popup-facing error text. ApiErrors are encoded `kind:message` so the popup
+ * can map them to guidance; everything else is the bare message (never the
+ * `Error: ` stringification, which would leak into the popup verbatim).
+ */
 function submitErrorMessage(err: unknown): string {
   if (err instanceof ApiError) return `${err.kind}:${err.message}`
-  if (err instanceof SubmitGuardError) return err.message
+  if (err instanceof Error) return err.message
   return String(err)
 }
 
@@ -446,6 +452,18 @@ async function handleSubmit(tabId: number | undefined): Promise<SubmitOutcome> {
   if (!session || session.pages.length === 0) throw new Error('Nothing to submit')
   const pruned = prunEmptyPages(session)
   guardSession(pruned) // throws before we flip status — session stays 'active'
+
+  // The outbox holds ONE report. A queued/dead report owns the only copy of an
+  // earlier session (its live session was discarded when it queued), so we must
+  // never overwrite it — that would lose it silently. Refuse the new submit
+  // (this session stays active: retry it once the queued one drains, or export
+  // it as a zip in the meantime). Thrown before the status flip, so nothing is
+  // lost either way.
+  if (await loadOutbox()) {
+    throw new Error(
+      'A previous report is still waiting to reach Orbiter — retry, dismiss, or download it first, then submit this one.',
+    )
+  }
 
   session.status = 'publishing'
   await saveSession(session)
@@ -490,13 +508,20 @@ async function handleSubmit(tabId: number | undefined): Promise<SubmitOutcome> {
   }
 }
 
-/** Retry the queued report from where it left off (uploads are resumed). */
+/**
+ * Retry the queued report from where it left off (uploads are resumed). The
+ * terminal writes are guarded by job identity (session id): if the user
+ * dismissed or zipped the report while this retry was in flight, the slot is
+ * empty or holds a different report, so we must not clear or resurrect it.
+ */
 async function retryOutbox(): Promise<void> {
   const job = await loadOutbox()
   if (!job || job.state !== 'queued') return
   const config = await loadConfig()
   if (!config) {
-    await saveOutbox({ ...job, state: 'dead', nextAt: null, lastError: 'Orbiter connection removed' })
+    if (isSameJob(job, await loadOutbox())) {
+      await saveOutbox({ ...job, state: 'dead', nextAt: null, lastError: 'Orbiter connection removed' })
+    }
     return
   }
   try {
@@ -506,11 +531,12 @@ async function retryOutbox(): Promise<void> {
       { apiBaseUrl: config.apiBaseUrl, apiKey: config.apiKey },
       job.uploaded,
     )
-    await clearOutbox()
+    if (isSameJob(job, await loadOutbox())) await clearOutbox()
     // Quiet success signal — the popup that queued it is long closed.
     void chrome.action.setBadgeText({ text: '✓' })
     setTimeout(() => void chrome.action.setBadgeText({ text: '' }), 5000)
   } catch (err) {
+    if (!isSameJob(job, await loadOutbox())) return // dismissed/replaced mid-retry
     const retryable = err instanceof ApiError ? err.retryable : false
     const message = err instanceof Error ? err.message : String(err)
     const next: OutboxJob = markFailure(job, { message, retryable }, Date.now())
@@ -524,6 +550,20 @@ async function retryOutbox(): Promise<void> {
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === OUTBOX_ALARM) void retryOutbox()
 })
+
+/**
+ * Re-arm the retry alarm for a queued report on service-worker startup. A
+ * one-shot alarm is consumed the moment retryOutbox begins, so a retry killed
+ * mid-flight (SW eviction during upload, browser crash) leaves the job queued
+ * with no pending alarm — nothing would ever retry it. This recovers it.
+ */
+async function reconcileOutbox(): Promise<void> {
+  const when = reconcileAlarmWhen(await loadOutbox(), Date.now())
+  if (when !== null) chrome.alarms.create(OUTBOX_ALARM, { when })
+}
+
+chrome.runtime.onStartup.addListener(() => void reconcileOutbox())
+chrome.runtime.onInstalled.addListener(() => void reconcileOutbox())
 
 export interface OutboxStatusData {
   present: boolean

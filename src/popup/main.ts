@@ -67,19 +67,20 @@ function buildOutboxSection(data: StatusData | undefined): HTMLElement | null {
   wrap.append(
     el('p', { className: `msg${outbox.state === 'dead' ? ' msg-error' : ''}`, textContent: text }),
   )
-  if (outbox.state === 'dead') {
-    const download = el('button', { className: 'btn-ghost', textContent: 'Download zip instead' })
-    download.addEventListener('click', () => {
-      download.disabled = true
-      void send({ kind: 'OUTBOX_EXPORT_ZIP' }).then(() => window.close())
-    })
-    const dismiss = el('button', { className: 'btn-danger', textContent: 'Dismiss report' })
-    dismiss.addEventListener('click', () => {
-      dismiss.disabled = true
-      void send({ kind: 'OUTBOX_DISMISS' }).then(() => void init())
-    })
-    wrap.append(download, dismiss)
-  }
+  // Recovery controls for BOTH states: a queued report auto-retries but the
+  // user still needs an escape hatch (salvage it as a zip, or drop it so a new
+  // session can be submitted); a dead report has exhausted its retries.
+  const download = el('button', { className: 'btn-ghost', textContent: 'Download as zip' })
+  download.addEventListener('click', () => {
+    download.disabled = true
+    void send({ kind: 'OUTBOX_EXPORT_ZIP' }).then(() => window.close())
+  })
+  const dismiss = el('button', { className: 'btn-danger', textContent: 'Dismiss report' })
+  dismiss.addEventListener('click', () => {
+    dismiss.disabled = true
+    void send({ kind: 'OUTBOX_DISMISS' }).then(() => void init())
+  })
+  wrap.append(download, dismiss)
   return wrap
 }
 

@@ -42,6 +42,29 @@ export function nextDelayMs(attempts: number): number | null {
   return minutes === undefined ? null : minutes * 60_000
 }
 
+// Small grace before firing a reconciled retry, so a just-woken service worker
+// finishes bootstrapping before it starts uploading.
+const RECONCILE_GRACE_MS = 5_000
+
+/**
+ * When (epoch ms) an alarm should be (re-)armed for `job`, or null if none is
+ * needed. Used on service-worker startup to recover a queued job whose one-shot
+ * alarm was consumed by a retry that then died mid-flight (SW eviction, crash):
+ * the job is left `queued` with a past `nextAt` and no pending alarm, so nothing
+ * would ever retry it. A future `nextAt` is honored as-is; a past/absent one
+ * fires after a short grace. `dead` and cleared jobs never re-arm.
+ */
+export function reconcileAlarmWhen(job: OutboxJob | null, now: number): number | null {
+  if (!job || job.state !== 'queued') return null
+  if (job.nextAt !== null && job.nextAt > now) return job.nextAt
+  return now + RECONCILE_GRACE_MS
+}
+
+/** True when this job is the same report as `other` (session id is the identity). */
+export function isSameJob(job: OutboxJob, other: OutboxJob | null): boolean {
+  return other !== null && other.sessionSnapshot.id === job.sessionSnapshot.id
+}
+
 /**
  * Fold a submit failure into the job: bump attempts, then either schedule the
  * next retry (retryable error, budget left) or dead-letter (non-retryable

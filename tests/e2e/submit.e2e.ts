@@ -170,12 +170,38 @@ test('submit delivers a v1.3 bundle to Orbiter; a failed submit queues and retri
 
     const queued = await sw.evaluate(async () => {
       const { outbox } = await chrome.storage.local.get('outbox')
-      return outbox as { state: string; attempts: number; uploaded: Record<string, unknown> } | undefined
+      return outbox as
+        | { state: string; attempts: number; uploaded: Record<string, unknown>; sessionSnapshot: { id: string } }
+        | undefined
     })
     expect(queued?.state).toBe('queued')
     expect(queued?.attempts).toBe(1)
     // The screenshot upload succeeded before the failed POST — resume state kept.
     expect(Object.keys(queued?.uploaded ?? {})).toHaveLength(1)
+    const queuedSessionId = queued!.sessionSnapshot.id
+    await popup2.close()
+
+    // --- a new submit must NOT overwrite the queued report (data-loss guard) ---
+    // Annotate a fresh session and try to submit it while report A is queued.
+    // handleSubmit must refuse (this session stays live) and leave A untouched.
+    await annotateFixture(ctx, sw, page)
+    const popup3 = await ctx.newPage()
+    await popup3.goto(`chrome-extension://${extensionId}/src/popup/index.html`)
+    await popup3.getByRole('button', { name: /Send to Orbiter/ }).click()
+    await expect(popup3.getByText(/previous report is still waiting/)).toBeVisible({ timeout: 15_000 })
+    const slot = await sw.evaluate(async () => {
+      const { outbox } = await chrome.storage.local.get('outbox')
+      return outbox as { sessionSnapshot: { id: string } } | undefined
+    })
+    expect(slot?.sessionSnapshot.id).toBe(queuedSessionId) // A preserved, not clobbered
+    // The refused session is still live (recoverable), and no bug was filed for it.
+    expect(await sw.evaluate(async () => !!(await chrome.storage.local.get('session')).session)).toBe(true)
+    expect((await stubState()).submissions).toHaveLength(0)
+    await popup3.close()
+    // Discard the refused live session so it can't interfere with the drain.
+    await sw.evaluate(() =>
+      (globalThis as unknown as { discardForTest: () => Promise<void> }).discardForTest(),
+    )
 
     // Fire the retry through the production path (alarms have a ≥30s floor).
     await sw.evaluate(() =>
