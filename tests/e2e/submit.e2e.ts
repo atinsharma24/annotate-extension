@@ -182,13 +182,22 @@ test('submit delivers a v1.3 bundle to Orbiter; a failed submit queues and retri
     await popup2.close()
 
     // --- a new submit must NOT overwrite the queued report (data-loss guard) ---
-    // Annotate a fresh session and try to submit it while report A is queued.
-    // handleSubmit must refuse (this session stays live) and leave A untouched.
+    // Annotate a fresh session while report A is queued.
     await annotateFixture(ctx, sw, page)
     const popup3 = await ctx.newPage()
     await popup3.goto(`chrome-extension://${extensionId}/src/popup/index.html`)
-    await popup3.getByRole('button', { name: /Send to Orbiter/ }).click()
-    await expect(popup3.getByText(/previous report is still waiting/)).toBeVisible({ timeout: 15_000 })
+    // UX: the submit button is disabled while a report is queued, and the
+    // queued report's recovery controls are shown instead.
+    await expect(popup3.getByRole('button', { name: /Send to Orbiter/ })).toBeDisabled({ timeout: 15_000 })
+    await expect(popup3.getByRole('button', { name: /Download as zip/ })).toBeVisible()
+    await popup3.close()
+    // Defense in depth: handleSubmit itself refuses (even if the button weren't
+    // disabled) and leaves report A untouched — this is the real data-loss guard.
+    const refusal = await sw.evaluate(() =>
+      (globalThis as unknown as { submitForTest: () => Promise<{ ok: boolean; error?: string }> }).submitForTest(),
+    )
+    expect(refusal.ok).toBe(false)
+    expect(refusal.error).toMatch(/previous report is still waiting/)
     const slot = await sw.evaluate(async () => {
       const { outbox } = await chrome.storage.local.get('outbox')
       return outbox as { sessionSnapshot: { id: string } } | undefined
@@ -197,7 +206,6 @@ test('submit delivers a v1.3 bundle to Orbiter; a failed submit queues and retri
     // The refused session is still live (recoverable), and no bug was filed for it.
     expect(await sw.evaluate(async () => !!(await chrome.storage.local.get('session')).session)).toBe(true)
     expect((await stubState()).submissions).toHaveLength(0)
-    await popup3.close()
     // Discard the refused live session so it can't interfere with the drain.
     await sw.evaluate(() =>
       (globalThis as unknown as { discardForTest: () => Promise<void> }).discardForTest(),

@@ -759,6 +759,15 @@ if (__E2E__) {
     await retryOutbox()
   }
 
+  // Invoke the real SUBMIT handler (popup-equivalent, no tab context) and
+  // report its outcome/refusal. Lets a spec exercise handleSubmit's
+  // refuse-to-overwrite guard directly, independent of the popup button state.
+  const submitForTest = (): Promise<{ ok: boolean; error?: string }> =>
+    handleSubmit(undefined).then(
+      () => ({ ok: true }),
+      (err) => ({ ok: false, error: submitErrorMessage(err) }),
+    )
+
   Object.assign(globalThis as Record<string, unknown>, {
     startSessionForTab,
     installBridgeForTab,
@@ -766,5 +775,6 @@ if (__E2E__) {
     discardForTest,
     publishDryRun,
     retryOutboxNow,
+    submitForTest,
   })
 }

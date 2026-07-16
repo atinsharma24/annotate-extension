@@ -137,7 +137,15 @@ function renderActive(data: StatusData): void {
       ? `📨 Send to Orbiter · ${data.projectName}`
       : '📨 Send to Orbiter'
     const submit = el('button', { className: 'btn-primary', textContent: submitLabel })
-    submit.addEventListener('click', () => void doSubmit(submit, submitLabel))
+    // A queued/failed report owns the single outbox slot; a new submit would be
+    // refused until it's resolved. Disable rather than let the click error out —
+    // the recovery controls are in the outbox banner below.
+    if (data.outbox?.present) {
+      submit.disabled = true
+      submit.title = 'Resolve the pending report below before submitting a new one.'
+    } else {
+      submit.addEventListener('click', () => void doSubmit(submit, submitLabel))
+    }
     const exportBtn = el('button', { className: 'btn-ghost', textContent: 'Export zip' })
     exportBtn.addEventListener('click', () => void doExport(exportBtn))
     actions.append(submit, exportBtn)
