@@ -21,12 +21,20 @@ describe('capturePage', () => {
       now: () => '2026-07-13T15:00:00Z',
     }
     const page = { page_id: 'page-01', screenshot: null, captured_at: null, viewport: null,
+      scroll: null, document_size: null,
       elements: [{ id: 'E1' }, { id: 'E2' }], drawings: [], notes: [],
       url: 'https://a.com', title: 'A' }
-    await capturePage(1, page as never, { width: 1440, height: 900, dpr: 2 }, deps)
+    await capturePage(1, page as never, {
+      viewport: { width: 1440, height: 900, dpr: 2 },
+      scroll: { x: 0, y: 640 },
+      documentSize: { width: 1440, height: 4200 },
+    }, deps)
     expect(calls).toEqual(['HIDE_CHROME', 'CAPTURE', 'SHOW_CHROME'])
     expect(page.screenshot).toBe('data:image/png;base64,x')
     expect(page.captured_at).toBe('2026-07-13T15:00:00Z')
+    expect(page.viewport).toEqual({ width: 1440, height: 900, dpr: 2 })
+    expect(page.scroll).toEqual({ x: 0, y: 640 })
+    expect(page.document_size).toEqual({ width: 1440, height: 4200 })
     expect((page.elements[1] as { stale?: boolean }).stale).toBe(true)
     expect((page.elements[0] as { stale?: boolean }).stale).toBeUndefined()
   })
@@ -39,9 +47,14 @@ describe('capturePage', () => {
       now: () => '2026-07-13T15:00:00Z',
     }
     const page = { page_id: 'page-01', screenshot: null, captured_at: null, viewport: null,
+      scroll: null, document_size: null,
       elements: [{ id: 'E1', stale: true }], drawings: [], notes: [],
       url: 'https://a.com', title: 'A' }
-    await capturePage(1, page as never, { width: 1440, height: 900, dpr: 2 }, deps)
+    await capturePage(1, page as never, {
+      viewport: { width: 1440, height: 900, dpr: 2 },
+      scroll: { x: 0, y: 0 },
+      documentSize: { width: 1440, height: 900 },
+    }, deps)
     expect('stale' in (page.elements[0] as object)).toBe(false)
   })
 
@@ -53,7 +66,11 @@ describe('capturePage', () => {
       now: () => '',
     }
     const page = { elements: [], drawings: [], notes: [] }
-    await expect(capturePage(1, page as never, { width: 0, height: 0, dpr: 1 }, deps)).rejects.toThrow()
+    await expect(capturePage(1, page as never, {
+      viewport: { width: 0, height: 0, dpr: 1 },
+      scroll: { x: 0, y: 0 },
+      documentSize: { width: 0, height: 0 },
+    }, deps)).rejects.toThrow()
     expect(deps.sendToTab).toHaveBeenLastCalledWith(1, { kind: 'SHOW_CHROME' })
   })
 })

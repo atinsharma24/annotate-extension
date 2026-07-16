@@ -8,10 +8,10 @@
 // entry via the `?script` import; the default export is the loader filename we
 // hand to chrome.scripting.executeScript.
 import contentScript from '../content/index?script'
-import { capturePage, isRestrictedUrl, type CaptureDeps, type Viewport } from './capture'
+import { capturePage, isRestrictedUrl, type CaptureDeps, type CaptureInfo } from './capture'
 import { buildZip } from './bundle'
 import { createSession, loadSession, saveSession, discardSession } from '../shared/session'
-import type { Msg, MsgResponse } from '../shared/types'
+import type { Msg, MsgResponse, SessionEnvironment } from '../shared/types'
 import { downloadStamp, zipToDataUrl, prunEmptyPages, bytesToBase64, mergeCaptureIntoSession } from './util'
 
 // --- annotating-tabs tracking (chrome.storage.session) ----------------------
@@ -95,7 +95,7 @@ chrome.action.onClicked.addListener((tab) => {
  */
 async function startAnnotatingTab(tabId: number): Promise<void> {
   const hadSession = Boolean(await loadSession())
-  if (!hadSession) await createSession()
+  if (!hadSession) await createSession(await captureEnvironment(tabId))
   await addAnnotatingTab(tabId)
   try {
     await injectContentScript(tabId)
@@ -239,8 +239,8 @@ async function handleCapture(
     const page = session.pages.find((p) => p.page_id === pageId)
     if (!page) throw new Error(`Page not found: ${pageId}`)
 
-    const viewport = await getViewport(tabId)
-    await capturePage(tabId, page, viewport, makeCaptureDeps(windowId))
+    const info = await getCaptureInfo(tabId)
+    await capturePage(tabId, page, info, makeCaptureDeps(windowId))
     // capturePage stamped the capture fields onto `page` (a member of the
     // snapshot loaded above). The user may have added annotations during the
     // round-trip that the content script flushed to storage; re-load the fresh
@@ -254,18 +254,53 @@ async function handleCapture(
   }
 }
 
-async function getViewport(tabId: number): Promise<Viewport> {
+async function getCaptureInfo(tabId: number): Promise<CaptureInfo> {
   const [result] = await chrome.scripting.executeScript({
     target: { tabId },
     func: () => ({
-      width: window.innerWidth,
-      height: window.innerHeight,
-      dpr: window.devicePixelRatio,
+      viewport: {
+        width: window.innerWidth,
+        height: window.innerHeight,
+        dpr: window.devicePixelRatio,
+      },
+      scroll: { x: window.scrollX, y: window.scrollY },
+      documentSize: {
+        width: document.documentElement.scrollWidth,
+        height: document.documentElement.scrollHeight,
+      },
     }),
   })
-  const vp = result?.result as Viewport | undefined
-  if (!vp) throw new Error('Failed to read viewport')
-  return vp
+  const info = result?.result as CaptureInfo | undefined
+  if (!info) throw new Error('Failed to read viewport')
+  return info
+}
+
+/**
+ * Best-effort client environment read at session start (v1.3). Failure never
+ * blocks a session — the bundle simply carries `environment: null`.
+ */
+async function captureEnvironment(tabId: number): Promise<SessionEnvironment | null> {
+  try {
+    const [result] = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => ({
+        user_agent: navigator.userAgent,
+        platform: navigator.platform,
+        language: navigator.language,
+        screen: { width: window.screen.width, height: window.screen.height },
+        dpr: window.devicePixelRatio,
+      }),
+    })
+    const env = result?.result as Omit<SessionEnvironment, 'extension_version' | 'captured_at'> | undefined
+    if (!env) return null
+    return {
+      ...env,
+      extension_version: chrome.runtime.getManifest().version,
+      captured_at: new Date().toISOString(),
+    }
+  } catch {
+    return null
+  }
 }
 
 function makeCaptureDeps(windowId: number | undefined): CaptureDeps {

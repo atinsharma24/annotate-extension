@@ -10,6 +10,8 @@ function makePage(over: Partial<PageEntry>): PageEntry {
     title: 'Untitled',
     captured_at: null,
     viewport: null,
+    scroll: null,
+    document_size: null,
     screenshot: null,
     elements: [],
     drawings: [],
@@ -23,6 +25,7 @@ function makeSession(): Session {
     id: 'sess-1',
     created_at: '2026-07-13T00:00:00.000Z',
     status: 'active',
+    environment: null,
     pages: [
       makePage({
         page_id: 'page-01',
@@ -282,6 +285,7 @@ describe('createPanel', () => {
       id: 'sess-empty',
       created_at: '2026-07-13T00:00:00.000Z',
       status: 'active',
+      environment: null,
       pages: [],
     }
     const panel = createPanel(mkDeps(empty, ''))

@@ -1,5 +1,5 @@
 // src/shared/session.ts
-import type { Session, PageEntry } from './types'
+import type { Session, PageEntry, SessionEnvironment } from './types'
 
 const KEY = 'session'
 const CORRUPT_BACKUP_KEY = 'session_corrupt_backup'
@@ -29,11 +29,14 @@ function isValidSession(v: unknown): v is Session {
   return true
 }
 
-export async function createSession(): Promise<Session> {
+export async function createSession(
+  environment: SessionEnvironment | null = null,
+): Promise<Session> {
   const s: Session = {
     id: crypto.randomUUID(),
     created_at: new Date().toISOString(),
     status: 'active',
+    environment,
     pages: [],
   }
   await chrome.storage.local.set({ [KEY]: s })
@@ -60,7 +63,15 @@ export async function loadSession(): Promise<Session | null> {
   // own in-memory session. The Chrome storage API already structured-clones on
   // get; cloning here makes that contract explicit and hold under any backing
   // store (e.g. test stubs that hand back the live reference).
-  return structuredClone(s)
+  const clone = structuredClone(s)
+  // Back-compat: a live pre-1.3 stored session lacks the v1.3 fields; normalize
+  // to the current shape so downstream code can index without existence checks.
+  clone.environment ??= null
+  for (const p of clone.pages) {
+    p.scroll ??= null
+    p.document_size ??= null
+  }
+  return clone
 }
 
 export async function saveSession(s: Session): Promise<void> {
@@ -94,7 +105,7 @@ export function createPageEntry(s: Session, url: string, title: string): PageEnt
   const entry: PageEntry = {
     page_id: makePageId(),
     url, title,
-    captured_at: null, viewport: null, screenshot: null,
+    captured_at: null, viewport: null, scroll: null, document_size: null, screenshot: null,
     elements: [], drawings: [], notes: [],
   }
   s.pages.push(entry)

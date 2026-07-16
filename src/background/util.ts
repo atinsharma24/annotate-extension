@@ -87,6 +87,8 @@ export function mergeCaptureIntoSession(
   target.screenshot = capturedPage.screenshot
   target.captured_at = capturedPage.captured_at
   target.viewport = capturedPage.viewport
+  target.scroll = capturedPage.scroll
+  target.document_size = capturedPage.document_size
 
   const capturedEls = new Map(capturedPage.elements.map((e) => [e.id, e]))
   for (const el of target.elements) {

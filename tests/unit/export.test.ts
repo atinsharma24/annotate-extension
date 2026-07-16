@@ -5,11 +5,18 @@ import type { Session } from '../../src/shared/types'
 
 const session: Session = {
   id: 'abc', created_at: '2026-07-13T14:30:00Z', status: 'publishing',
+  environment: {
+    user_agent: 'Mozilla/5.0 Test', platform: 'MacIntel', language: 'en-US',
+    screen: { width: 1512, height: 982 }, dpr: 2,
+    extension_version: '0.2.0', captured_at: '2026-07-13T14:30:00Z',
+  },
   pages: [{
     // Internal id is opaque/unique; export must renumber it to page-01 by order.
     page_id: 'pmxk3f-9a2c', url: 'https://app.example.com/pricing', title: 'Pricing',
     captured_at: '2026-07-13T14:31:00Z',
     viewport: { width: 1440, height: 900, dpr: 2 },
+    scroll: { x: 0, y: 640 },
+    document_size: { width: 1440, height: 4200 },
     screenshot: 'data:image/png;base64,xxxx',
     elements: [{ id: 'E1', selector: 'button.cta', tag: 'button', element_id: null,
       classes: ['cta'], bbox_viewport: { x: 1, y: 2, w: 3, h: 4 },
@@ -26,13 +33,23 @@ const session: Session = {
 describe('export', () => {
   it('annotations.json renumbers page_id, rewrites screenshot to bundle path, and matches schema', () => {
     const out = JSON.parse(buildAnnotationsJson(session))
-    expect(out.schema_version).toBe('1.2')
+    expect(out.schema_version).toBe('1.3')
     expect(out.session_id).toBe('abc')
     // Opaque internal id is renumbered to the pretty export id by array order.
     expect(out.pages[0].page_id).toBe('page-01')
     expect(out.pages[0].screenshot).toBe('screenshots/page-01.png')
     expect(out.pages[0].elements[0].id).toBe('E1') // E/N/D ids are NOT renumbered
     expect(out.pages[0]).not.toHaveProperty('page_id_internal')
+    // v1.3 additions ride along.
+    expect(out.environment.user_agent).toBe('Mozilla/5.0 Test')
+    expect(out.pages[0].scroll).toEqual({ x: 0, y: 640 })
+    expect(out.pages[0].document_size).toEqual({ width: 1440, height: 4200 })
+  })
+
+  it('serializes environment as null for sessions without one', () => {
+    const s = structuredClone(session)
+    s.environment = null
+    expect(JSON.parse(buildAnnotationsJson(s)).environment).toBeNull()
   })
 
   it('uncaptured pages export with null screenshot', () => {

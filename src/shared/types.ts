@@ -38,16 +38,30 @@ export interface PageEntry {
   title: string
   captured_at: string | null      // null until Capture
   viewport: { width: number; height: number; dpr: number } | null
+  scroll: { x: number; y: number } | null                    // scrollX/Y at capture (v1.3)
+  document_size: { width: number; height: number } | null    // full document extent (v1.3)
   screenshot: string | null       // "screenshots/page-01.png" in export; data-URL in storage
   elements: PinnedElement[]
   drawings: Drawing[]
   notes: Note[]
 }
 
+/** Client environment captured once at session start (v1.3). */
+export interface SessionEnvironment {
+  user_agent: string
+  platform: string
+  language: string
+  screen: { width: number; height: number }
+  dpr: number
+  extension_version: string
+  captured_at: string
+}
+
 export interface Session {
   id: string
   created_at: string
   status: 'active' | 'publishing'
+  environment: SessionEnvironment | null
   pages: PageEntry[]
 }
 

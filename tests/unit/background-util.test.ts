@@ -15,6 +15,8 @@ function makePage(id: string, over: Partial<PageEntry> = {}): PageEntry {
     title: id,
     captured_at: null,
     viewport: null,
+    scroll: null,
+    document_size: null,
     screenshot: null,
     elements: [],
     drawings: [],
@@ -40,7 +42,7 @@ function makeElement(id: string, over: Partial<PinnedElement> = {}): PinnedEleme
 }
 
 function makeSession(pages: PageEntry[]): Session {
-  return { id: 's', created_at: '2026-07-13T00:00:00.000Z', status: 'active', pages }
+  return { id: 's', created_at: '2026-07-13T00:00:00.000Z', status: 'active', environment: null, pages }
 }
 
 describe('downloadStamp', () => {
@@ -143,6 +145,8 @@ describe('mergeCaptureIntoSession', () => {
       screenshot: 'data:image/png;base64,shot',
       captured_at: '2026-07-13T15:00:00.000Z',
       viewport: { width: 1440, height: 900, dpr: 2 },
+      scroll: { x: 0, y: 640 },
+      document_size: { width: 1440, height: 4200 },
     })
     // fresh = re-loaded session (authoritative for annotations): has the note,
     // but still the pre-capture null screenshot.
@@ -161,6 +165,8 @@ describe('mergeCaptureIntoSession', () => {
     expect(p.screenshot).toBe('data:image/png;base64,shot')
     expect(p.captured_at).toBe('2026-07-13T15:00:00.000Z')
     expect(p.viewport).toEqual({ width: 1440, height: 900, dpr: 2 })
+    expect(p.scroll).toEqual({ x: 0, y: 640 })
+    expect(p.document_size).toEqual({ width: 1440, height: 4200 })
   })
 
   it('applies and clears per-element stale flags by id, leaving mid-capture elements untouched', () => {

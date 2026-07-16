@@ -12,6 +12,17 @@ export interface Viewport {
 }
 
 /**
+ * Everything read from the tab at capture time. Scroll + document size (v1.3)
+ * let a consumer map document-space annotation coords onto the viewport-only
+ * PNG: `viewport_px = (doc_px - scroll) * dpr`.
+ */
+export interface CaptureInfo {
+  viewport: Viewport
+  scroll: { x: number; y: number }
+  documentSize: { width: number; height: number }
+}
+
+/**
  * Dependencies for `capturePage`. The background wiring (src/background/index.ts)
  * implements these with real Chrome APIs:
  * - sendToTab   → chrome.tabs.sendMessage
@@ -56,7 +67,7 @@ export function isRestrictedUrl(url: string): boolean {
 export async function capturePage(
   tabId: number,
   page: PageEntry,
-  viewport: Viewport,
+  info: CaptureInfo,
   deps: CaptureDeps,
 ): Promise<void> {
   await deps.sendToTab(tabId, { kind: 'HIDE_CHROME' })
@@ -78,5 +89,7 @@ export async function capturePage(
 
   page.screenshot = screenshot
   page.captured_at = deps.now()
-  page.viewport = viewport
+  page.viewport = info.viewport
+  page.scroll = info.scroll
+  page.document_size = info.documentSize
 }

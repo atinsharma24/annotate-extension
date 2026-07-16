@@ -16,9 +16,10 @@ export function exportPageId(index: number): string {
 
 export function buildAnnotationsJson(s: Session): string {
   return JSON.stringify({
-    schema_version: '1.2',
+    schema_version: '1.3',
     session_id: s.id,
     created_at: s.created_at,
+    environment: s.environment ?? null,
     pages: s.pages.map((p, i) => ({
       ...p,
       page_id: exportPageId(i),
