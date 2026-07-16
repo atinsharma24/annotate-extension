@@ -1,5 +1,5 @@
 // src/shared/export.ts
-import type { Session, PageEntry } from './types'
+import type { Session, PageEntry, SessionEnvironment } from './types'
 
 /**
  * Human-facing page id assigned at EXPORT time from array order: `page-01`,
@@ -26,6 +26,47 @@ export function buildAnnotationsJson(s: Session): string {
       screenshot: p.screenshot ? `screenshots/${exportPageId(i)}.png` : null,
     })),
   }, null, 2)
+}
+
+/** Where a page's screenshot ended up (R2 key + fetchable URL, or inline data URL). */
+export interface ScreenshotUpload {
+  file_key: string
+  url: string
+}
+
+export interface SubmissionPage extends Omit<PageEntry, 'screenshot'> {
+  screenshot: ScreenshotUpload | null
+}
+
+export interface SubmissionBundle {
+  schema_version: '1.3'
+  session_id: string
+  created_at: string
+  environment: SessionEnvironment | null
+  pages: SubmissionPage[]
+}
+
+/**
+ * The POST body for Orbiter intake: identical to the zip's annotations.json
+ * except screenshots are `{file_key, url}` refs to already-uploaded images
+ * (never base64 in the R2 path), keeping the bundle KBs. `uploads` is keyed
+ * by INTERNAL page_id; exported pages are renumbered like the zip.
+ */
+export function buildSubmissionPayload(
+  s: Session,
+  uploads: Record<string, ScreenshotUpload>,
+): SubmissionBundle {
+  return {
+    schema_version: '1.3',
+    session_id: s.id,
+    created_at: s.created_at,
+    environment: s.environment ?? null,
+    pages: s.pages.map((p, i) => ({
+      ...p,
+      page_id: exportPageId(i),
+      screenshot: uploads[p.page_id] ?? null,
+    })),
+  }
 }
 
 function noteLine(p: PageEntry, n: PageEntry['notes'][number]): string {

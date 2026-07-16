@@ -54,6 +54,15 @@ export function zipToDataUrl(zip: Uint8Array): string {
   return 'data:application/zip;base64,' + bytesToBase64(zip)
 }
 
+/** Decode a data-URL's base64 payload to raw bytes. */
+export function dataUrlToBytes(dataUrl: string): Uint8Array {
+  const b64 = dataUrl.slice(dataUrl.indexOf(',') + 1)
+  const bin = atob(b64)
+  const bytes = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+  return bytes
+}
+
 /**
  * Post-capture merge (background side; the mirror of
  * PageSession.mergeCaptureFields). Two writers race during a capture: the

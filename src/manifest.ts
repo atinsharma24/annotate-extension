@@ -5,7 +5,7 @@ export default defineManifest({
   name: 'Annotate',
   version: '0.1.0',
   description: 'Turn visual UI feedback into structured, AI-readable bundles.',
-  permissions: ['activeTab', 'scripting', 'storage', 'unlimitedStorage', 'downloads', 'tabs'],
+  permissions: ['activeTab', 'scripting', 'storage', 'unlimitedStorage', 'downloads', 'tabs', 'alarms'],
   host_permissions: ['<all_urls>'],
   // v1.3: the popup is the single entry point. With default_popup set,
   // chrome.action.onClicked no longer fires — the popup drives start/resume,

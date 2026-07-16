@@ -11,8 +11,20 @@ import contentScript from '../content/index?script'
 import { capturePage, isRestrictedUrl, type CaptureDeps, type CaptureInfo } from './capture'
 import { buildZip } from './bundle'
 import { createSession, loadSession, saveSession, discardSession } from '../shared/session'
+import { loadConfig } from '../shared/config'
+import { ApiError } from '../shared/api'
+import type { ScreenshotUpload } from '../shared/export'
 import type { Msg, MsgResponse, SessionEnvironment } from '../shared/types'
 import { downloadStamp, zipToDataUrl, prunEmptyPages, bytesToBase64, mergeCaptureIntoSession } from './util'
+import { performSubmit, guardSession, SubmitGuardError } from './submit'
+import {
+  OUTBOX_ALARM,
+  loadOutbox,
+  saveOutbox,
+  clearOutbox,
+  markFailure,
+  type OutboxJob,
+} from './outbox'
 
 // --- annotating-tabs tracking (chrome.storage.session) ----------------------
 
@@ -200,6 +212,26 @@ chrome.runtime.onMessage.addListener(
           .then(() => sendResponse({ ok: true }))
           .catch((err) => sendResponse({ ok: false, error: String(err) }))
         return true
+      case 'SUBMIT':
+        handleSubmit(tabId)
+          .then((data) => sendResponse({ ok: true, data }))
+          .catch((err) => sendResponse({ ok: false, error: submitErrorMessage(err) }))
+        return true
+      case 'OUTBOX_STATUS':
+        outboxStatus()
+          .then((data) => sendResponse({ ok: true, data }))
+          .catch((err) => sendResponse({ ok: false, error: String(err) }))
+        return true
+      case 'OUTBOX_DISMISS':
+        dismissOutbox()
+          .then(() => sendResponse({ ok: true }))
+          .catch((err) => sendResponse({ ok: false, error: String(err) }))
+        return true
+      case 'OUTBOX_EXPORT_ZIP':
+        exportOutboxZip()
+          .then(() => sendResponse({ ok: true }))
+          .catch((err) => sendResponse({ ok: false, error: String(err) }))
+        return true
       case 'DISCARD':
         handleDiscard(tabId)
           .then(() => sendResponse({ ok: true }))
@@ -369,27 +401,174 @@ async function handlePublish(tabId: number | undefined): Promise<void> {
     }
     throw err
   }
-  // Success: the session is gone, so no annotating tab should re-inject. Notify
-  // every OTHER annotating tab to tear down its overlay (the toolbar sender does
-  // that itself), then remove the publishing tab; if publish was triggered
-  // without a tab context (popup), clear the whole set.
+  await finishSession(tabId)
+}
+
+/**
+ * Common tail of publish/submit/queue: the session is gone, so no annotating
+ * tab should re-inject. Notify every OTHER annotating tab to tear down its
+ * overlay (the toolbar sender does that itself), then remove the acting tab;
+ * with no tab context (popup-initiated), clear the whole set.
+ */
+async function finishSession(tabId: number | undefined): Promise<void> {
   await discardSession()
   await notifySessionEnded(tabId)
   if (tabId !== undefined) await removeAnnotatingTab(tabId)
   else await clearAnnotatingTabs()
 }
 
+// --- SUBMIT (Orbiter intake) ---------------------------------------------------
+
+export interface SubmitOutcome {
+  status: 'submitted' | 'queued'
+  bugs?: { id: string; title: string }[]
+  nextRetryAt?: number
+}
+
+/** Popup-facing error text: keep ApiError messages, prefix nothing else. */
+function submitErrorMessage(err: unknown): string {
+  if (err instanceof ApiError) return `${err.kind}:${err.message}`
+  if (err instanceof SubmitGuardError) return err.message
+  return String(err)
+}
+
+/**
+ * Submit the session to Orbiter (mirrors handlePublish's status/rollback
+ * discipline). Retryable failures queue the pruned snapshot in the outbox —
+ * the report is then out of the user's hands either way, so the live session
+ * ends. Non-retryable failures roll the session back to 'active' so the user
+ * can fix the config (or fall back to zip export) without losing anything.
+ */
+async function handleSubmit(tabId: number | undefined): Promise<SubmitOutcome> {
+  const config = await loadConfig()
+  if (!config) throw new Error('Orbiter is not configured — open the extension options')
+  const session = await loadSession()
+  if (!session || session.pages.length === 0) throw new Error('Nothing to submit')
+  const pruned = prunEmptyPages(session)
+  guardSession(pruned) // throws before we flip status — session stays 'active'
+
+  session.status = 'publishing'
+  await saveSession(session)
+
+  const creds = { apiBaseUrl: config.apiBaseUrl, apiKey: config.apiKey }
+  const uploaded: Record<string, ScreenshotUpload> = {}
+  try {
+    const result = await performSubmit(pruned, config.projectId, creds, uploaded)
+    await finishSession(tabId)
+    return { status: 'submitted', bugs: result.bugs }
+  } catch (err) {
+    if (err instanceof ApiError && err.retryable) {
+      const job = markFailure(
+        {
+          sessionSnapshot: pruned,
+          projectId: config.projectId,
+          uploaded,
+          attempts: 0,
+          nextAt: null,
+          state: 'queued',
+          lastError: '',
+        },
+        { message: err.message, retryable: true },
+        Date.now(),
+      )
+      await saveOutbox(job)
+      if (job.nextAt !== null) chrome.alarms.create(OUTBOX_ALARM, { when: job.nextAt })
+      await finishSession(tabId)
+      return { status: 'queued', nextRetryAt: job.nextAt ?? undefined }
+    }
+    // Non-retryable (bad key, no access, validation): restore 'active'.
+    try {
+      const current = await loadSession()
+      if (current) {
+        current.status = 'active'
+        await saveSession(current)
+      }
+    } catch {
+      // Swallow: the submit error below is what matters.
+    }
+    throw err
+  }
+}
+
+/** Retry the queued report from where it left off (uploads are resumed). */
+async function retryOutbox(): Promise<void> {
+  const job = await loadOutbox()
+  if (!job || job.state !== 'queued') return
+  const config = await loadConfig()
+  if (!config) {
+    await saveOutbox({ ...job, state: 'dead', nextAt: null, lastError: 'Orbiter connection removed' })
+    return
+  }
+  try {
+    await performSubmit(
+      job.sessionSnapshot,
+      job.projectId,
+      { apiBaseUrl: config.apiBaseUrl, apiKey: config.apiKey },
+      job.uploaded,
+    )
+    await clearOutbox()
+    // Quiet success signal — the popup that queued it is long closed.
+    void chrome.action.setBadgeText({ text: '✓' })
+    setTimeout(() => void chrome.action.setBadgeText({ text: '' }), 5000)
+  } catch (err) {
+    const retryable = err instanceof ApiError ? err.retryable : false
+    const message = err instanceof Error ? err.message : String(err)
+    const next: OutboxJob = markFailure(job, { message, retryable }, Date.now())
+    await saveOutbox(next)
+    if (next.state === 'queued' && next.nextAt !== null) {
+      chrome.alarms.create(OUTBOX_ALARM, { when: next.nextAt })
+    }
+  }
+}
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === OUTBOX_ALARM) void retryOutbox()
+})
+
+export interface OutboxStatusData {
+  present: boolean
+  state?: 'queued' | 'dead'
+  attempts?: number
+  nextAt?: number | null
+  lastError?: string
+}
+
+async function outboxStatus(): Promise<OutboxStatusData> {
+  const job = await loadOutbox()
+  if (!job) return { present: false }
+  return {
+    present: true,
+    state: job.state,
+    attempts: job.attempts,
+    nextAt: job.nextAt,
+    lastError: job.lastError,
+  }
+}
+
+async function dismissOutbox(): Promise<void> {
+  await clearOutbox()
+  await chrome.alarms.clear(OUTBOX_ALARM)
+}
+
+/** Salvage a queued/dead report as the classic zip download, then drop it. */
+async function exportOutboxZip(): Promise<void> {
+  const job = await loadOutbox()
+  if (!job) throw new Error('No queued report')
+  const zip = buildZip(job.sessionSnapshot, chrome.runtime.getManifest().version)
+  await chrome.downloads.download({
+    url: zipToDataUrl(zip),
+    filename: `feedback-session-${downloadStamp(job.sessionSnapshot.created_at)}.zip`,
+  })
+  await dismissOutbox()
+}
+
 // --- DISCARD -----------------------------------------------------------------
 
 async function handleDiscard(tabId: number | undefined): Promise<void> {
-  await discardSession()
-  // Notify every OTHER annotating tab to tear down (the toolbar sender does that
-  // itself). Then drop the discarding tab; a popup-initiated discard (no tab
-  // context) clears the whole set so stale tab ids can't re-inject a later
-  // session.
-  await notifySessionEnded(tabId)
-  if (tabId !== undefined) await removeAnnotatingTab(tabId)
-  else await clearAnnotatingTabs()
+  // finishSession notifies every OTHER annotating tab to tear down (the
+  // toolbar sender does that itself); a popup-initiated discard (no tab
+  // context) clears the whole set so stale tab ids can't re-inject later.
+  await finishSession(tabId)
 }
 
 // --- SESSION_STATUS ----------------------------------------------------------
@@ -398,11 +577,20 @@ interface SessionStatus {
   active: boolean
   pageCount?: number
   annotationCounts?: { elements: number; drawings: number; notes: number }
+  /** Orbiter connection configured — the popup offers Submit instead of zip-first. */
+  configured: boolean
+  projectName?: string
+  outbox: OutboxStatusData
 }
 
 async function handleSessionStatus(): Promise<SessionStatus> {
-  const session = await loadSession()
-  if (!session) return { active: false }
+  const [session, config, outbox] = await Promise.all([
+    loadSession(),
+    loadConfig(),
+    outboxStatus(),
+  ])
+  const base = { configured: config !== null, projectName: config?.projectName, outbox }
+  if (!session) return { active: false, ...base }
   const annotationCounts = session.pages.reduce(
     (acc, p) => {
       acc.elements += p.elements.length
@@ -412,7 +600,7 @@ async function handleSessionStatus(): Promise<SessionStatus> {
     },
     { elements: 0, drawings: 0, notes: 0 },
   )
-  return { active: true, pageCount: session.pages.length, annotationCounts }
+  return { active: true, pageCount: session.pages.length, annotationCounts, ...base }
 }
 
 // --- E2E test hooks ----------------------------------------------------------

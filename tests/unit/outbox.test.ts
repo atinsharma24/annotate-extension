@@ -1,0 +1,91 @@
+// tests/unit/outbox.test.ts
+import { describe, it, expect, beforeEach } from 'vitest'
+import { __resetChromeStore } from '../setup'
+import {
+  loadOutbox,
+  saveOutbox,
+  clearOutbox,
+  nextDelayMs,
+  markFailure,
+  BACKOFF_MINUTES,
+  MAX_ATTEMPTS,
+  type OutboxJob,
+} from '../../src/background/outbox'
+import type { Session } from '../../src/shared/types'
+
+const SNAPSHOT: Session = {
+  id: 'sess-1',
+  created_at: '2026-07-16T00:00:00.000Z',
+  status: 'publishing',
+  environment: null,
+  pages: [],
+}
+
+function job(over: Partial<OutboxJob> = {}): OutboxJob {
+  return {
+    sessionSnapshot: SNAPSHOT,
+    projectId: 'p1',
+    uploaded: {},
+    attempts: 0,
+    nextAt: null,
+    state: 'queued',
+    lastError: '',
+    ...over,
+  }
+}
+
+describe('nextDelayMs', () => {
+  it('follows the backoff schedule in minutes', () => {
+    expect(BACKOFF_MINUTES).toEqual([1, 5, 15, 60, 360, 1440])
+    expect(nextDelayMs(1)).toBe(60_000)
+    expect(nextDelayMs(2)).toBe(5 * 60_000)
+    expect(nextDelayMs(6)).toBe(1440 * 60_000)
+  })
+
+  it('gives up after the schedule is exhausted', () => {
+    expect(nextDelayMs(MAX_ATTEMPTS + 1)).toBeNull()
+  })
+})
+
+describe('markFailure', () => {
+  const NOW = 1_000_000
+
+  it('schedules the next retry for a retryable error', () => {
+    const next = markFailure(job(), { message: 'HTTP 503', retryable: true }, NOW)
+    expect(next.state).toBe('queued')
+    expect(next.attempts).toBe(1)
+    expect(next.nextAt).toBe(NOW + 60_000)
+    expect(next.lastError).toBe('HTTP 503')
+  })
+
+  it('backs off further on repeated failures', () => {
+    const next = markFailure(job({ attempts: 1 }), { message: 'x', retryable: true }, NOW)
+    expect(next.nextAt).toBe(NOW + 5 * 60_000)
+  })
+
+  it('dead-letters immediately on a non-retryable error', () => {
+    const next = markFailure(job({ attempts: 2 }), { message: 'key revoked', retryable: false }, NOW)
+    expect(next.state).toBe('dead')
+    expect(next.nextAt).toBeNull()
+    expect(next.lastError).toBe('key revoked')
+  })
+
+  it('dead-letters after exhausting the backoff budget', () => {
+    const next = markFailure(job({ attempts: MAX_ATTEMPTS }), { message: 'x', retryable: true }, NOW)
+    expect(next.state).toBe('dead')
+    expect(next.attempts).toBe(MAX_ATTEMPTS + 1)
+  })
+})
+
+describe('outbox storage', () => {
+  beforeEach(() => __resetChromeStore())
+
+  it('round-trips and clears a job', async () => {
+    expect(await loadOutbox()).toBeNull()
+    const j = job({ attempts: 2, lastError: 'net' })
+    await saveOutbox(j)
+    expect(await loadOutbox()).toEqual(j)
+    await clearOutbox()
+    expect(await loadOutbox()).toBeNull()
+  })
+})

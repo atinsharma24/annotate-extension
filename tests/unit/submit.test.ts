@@ -1,0 +1,215 @@
+// tests/unit/submit.test.ts
+import { describe, it, expect, vi } from 'vitest'
+import {
+  uploadScreenshots,
+  performSubmit,
+  guardSession,
+  prepareScreenshot,
+  SubmitGuardError,
+  MAX_PAGES,
+  type SubmitApi,
+} from '../../src/background/submit'
+import { ApiError } from '../../src/shared/api'
+import type { ScreenshotUpload } from '../../src/shared/export'
+import type { Session, PageEntry } from '../../src/shared/types'
+
+const PNG = 'data:image/png;base64,aGVsbG8=' // "hello"
+
+function makePage(id: string, over: Partial<PageEntry> = {}): PageEntry {
+  return {
+    page_id: id,
+    url: `https://a.com/${id}`,
+    title: id,
+    captured_at: '2026-07-16T00:00:00.000Z',
+    viewport: { width: 100, height: 100, dpr: 1 },
+    scroll: { x: 0, y: 0 },
+    document_size: { width: 100, height: 100 },
+    screenshot: PNG,
+    elements: [],
+    drawings: [],
+    notes: [{ id: 'N1', attached_to: null, text: 'note' }],
+    ...over,
+  }
+}
+
+function makeSession(pages: PageEntry[]): Session {
+  return {
+    id: 'sess-1',
+    created_at: '2026-07-16T00:00:00.000Z',
+    status: 'publishing',
+    environment: null,
+    pages,
+  }
+}
+
+const CREDS = { apiBaseUrl: 'https://orbiter.dev', apiKey: 'orbiter_k' }
+
+function fakeApi(over: Partial<SubmitApi> = {}): SubmitApi {
+  let n = 0
+  return {
+    requestUpload: vi.fn(async (_c, body) => ({
+      uploadUrl: `https://r2.dev/put/${body.filename}`,
+      fileKey: `uploads/u/${body.filename}`,
+      publicUrl: `https://r2.dev/${body.filename}?v=${++n}`,
+    })),
+    putScreenshot: vi.fn(async () => {}),
+    submitIntake: vi.fn(async () => ({
+      submissionId: 's1',
+      duplicate: false,
+      enrichmentStatus: 'pending',
+      bugs: [{ id: 'b1', title: 'T' }],
+    })),
+    prepareScreenshot: vi.fn(async (dataUrl: string) =>
+      Uint8Array.from(atob(dataUrl.slice(dataUrl.indexOf(',') + 1)), (c) => c.charCodeAt(0)),
+    ),
+    ...over,
+  }
+}
+
+describe('guardSession', () => {
+  it('rejects an empty session', () => {
+    expect(() => guardSession(makeSession([]))).toThrow(SubmitGuardError)
+  })
+
+  it('rejects more than MAX_PAGES pages', () => {
+    const pages = Array.from({ length: MAX_PAGES + 1 }, (_, i) => makePage(`p${i}`))
+    expect(() => guardSession(makeSession(pages))).toThrow(/Too many pages/)
+  })
+})
+
+describe('uploadScreenshots', () => {
+  it('presigns, PUTs, and records refs for every captured page', async () => {
+    const api = fakeApi()
+    const uploaded: Record<string, ScreenshotUpload> = {}
+    await uploadScreenshots(makeSession([makePage('p1'), makePage('p2', { screenshot: null })]), CREDS, uploaded, api)
+
+    expect(api.requestUpload).toHaveBeenCalledTimes(1)
+    expect(api.putScreenshot).toHaveBeenCalledWith('https://r2.dev/put/p1.png', expect.any(Uint8Array))
+    expect(uploaded.p1).toEqual({
+      file_key: 'uploads/u/p1.png',
+      url: expect.stringContaining('p1.png'),
+    })
+    expect(uploaded.p2).toBeUndefined()
+  })
+
+  it('skips pages already uploaded (outbox resume)', async () => {
+    const api = fakeApi()
+    const uploaded: Record<string, ScreenshotUpload> = {
+      p1: { file_key: 'k1', url: 'https://r2.dev/old' },
+    }
+    await uploadScreenshots(makeSession([makePage('p1'), makePage('p2')]), CREDS, uploaded, api)
+    expect(api.requestUpload).toHaveBeenCalledTimes(1)
+    expect(uploaded.p1!.url).toBe('https://r2.dev/old')
+    expect(uploaded.p2).toBeDefined()
+  })
+
+  it('keeps finished uploads when a later PUT fails (mutating map survives the throw)', async () => {
+    const api = fakeApi()
+    ;(api.putScreenshot as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new ApiError('server', 'HTTP 500', 500))
+    const uploaded: Record<string, ScreenshotUpload> = {}
+
+    await expect(
+      uploadScreenshots(makeSession([makePage('p1'), makePage('p2')]), CREDS, uploaded, api),
+    ).rejects.toThrow('HTTP 500')
+    expect(uploaded.p1).toBeDefined()
+    expect(uploaded.p2).toBeUndefined()
+  })
+
+  it('falls back to inline base64 when R2 is unconfigured', async () => {
+    const api = fakeApi()
+    ;(api.requestUpload as ReturnType<typeof vi.fn>)
+      .mockRejectedValueOnce(new ApiError('server', 'no storage', 503, 'R2_NOT_CONFIGURED'))
+      .mockResolvedValueOnce({
+        uploadUrl: null,
+        fileKey: 'inline/p1.png',
+        publicUrl: PNG,
+        fallback: true,
+      })
+    const uploaded: Record<string, ScreenshotUpload> = {}
+    await uploadScreenshots(makeSession([makePage('p1')]), CREDS, uploaded, api)
+
+    expect(api.requestUpload).toHaveBeenCalledTimes(2)
+    const secondCall = (api.requestUpload as ReturnType<typeof vi.fn>).mock.calls[1]![1] as {
+      base64Data?: string
+    }
+    expect(secondCall.base64Data).toBe('aGVsbG8=')
+    expect(api.putScreenshot).not.toHaveBeenCalled()
+    expect(uploaded.p1).toEqual({ file_key: 'inline/p1.png', url: PNG })
+  })
+
+  it('ships an over-budget inline page without pixels instead of failing', async () => {
+    const bigBytes = new Uint8Array(2_000_000) // → >2.6M base64 chars, over per-shot budget
+    const api = fakeApi({
+      prepareScreenshot: vi.fn(async () => bigBytes),
+    })
+    ;(api.requestUpload as ReturnType<typeof vi.fn>).mockRejectedValue(
+      new ApiError('server', 'no storage', 503, 'R2_NOT_CONFIGURED'),
+    )
+    const uploaded: Record<string, ScreenshotUpload> = {}
+    await uploadScreenshots(makeSession([makePage('p1')]), CREDS, uploaded, api)
+    expect(uploaded.p1).toBeUndefined() // page ships with screenshot: null
+  })
+
+  it('propagates non-R2 upload errors', async () => {
+    const api = fakeApi()
+    ;(api.requestUpload as ReturnType<typeof vi.fn>).mockRejectedValue(
+      new ApiError('auth', 'bad key', 401),
+    )
+    await expect(
+      uploadScreenshots(makeSession([makePage('p1')]), CREDS, {}, api),
+    ).rejects.toThrow('bad key')
+  })
+})
+
+describe('performSubmit', () => {
+  it('submits a v1.3 bundle with renumbered pages and upload refs', async () => {
+    const api = fakeApi()
+    const result = await performSubmit(
+      makeSession([makePage('pxyz-1')]),
+      'proj1',
+      CREDS,
+      {},
+      api,
+    )
+
+    expect(result.bugs[0]!.id).toBe('b1')
+    const payload = (api.submitIntake as ReturnType<typeof vi.fn>).mock.calls[0]![1] as {
+      projectId: string
+      bundle: { schema_version: string; pages: { page_id: string; screenshot: unknown }[] }
+    }
+    expect(payload.projectId).toBe('proj1')
+    expect(payload.bundle.schema_version).toBe('1.3')
+    expect(payload.bundle.pages[0]!.page_id).toBe('page-01')
+    expect(payload.bundle.pages[0]!.screenshot).toEqual({
+      file_key: 'uploads/u/pxyz-1.png',
+      url: expect.stringContaining('pxyz-1.png'),
+    })
+    expect(JSON.stringify(payload.bundle)).not.toContain('base64,aGVsbG8') // no inline pixels in the R2 path
+  })
+
+  it('rejects an oversized bundle before POSTing', async () => {
+    const api = fakeApi()
+    const hugeNote = 'x'.repeat(5_000_000)
+    await expect(
+      performSubmit(
+        makeSession([makePage('p1', { notes: [{ id: 'N1', attached_to: null, text: hugeNote }] })]),
+        'proj1',
+        CREDS,
+        {},
+        api,
+      ),
+    ).rejects.toThrow(/too large/)
+    expect(api.submitIntake).not.toHaveBeenCalled()
+  })
+})
+
+describe('prepareScreenshot', () => {
+  it('falls back to the original bytes when the image cannot be decoded', async () => {
+    // PNG here is not a real image; decode fails (or the canvas APIs are
+    // missing) and the original bytes must come back untouched.
+    const bytes = await prepareScreenshot(PNG)
+    expect(new TextDecoder().decode(bytes)).toBe('hello')
+  })
+})

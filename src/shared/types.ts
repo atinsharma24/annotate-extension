@@ -69,6 +69,10 @@ export type Msg =
   | { kind: 'CAPTURE_PAGE'; pageId: string }
   | { kind: 'START_SESSION' }
   | { kind: 'PUBLISH' }
+  | { kind: 'SUBMIT' }            // popup → background: submit session to Orbiter
+  | { kind: 'OUTBOX_STATUS' }     // popup → background: queued-report state
+  | { kind: 'OUTBOX_DISMISS' }    // popup → background: drop the queued report
+  | { kind: 'OUTBOX_EXPORT_ZIP' } // popup → background: download queued report as zip
   | { kind: 'DISCARD' }
   | { kind: 'SESSION_STATUS' }
   | { kind: 'HIDE_CHROME' }
