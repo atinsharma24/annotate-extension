@@ -16,7 +16,7 @@ import { ApiError } from '../shared/api'
 import type { ScreenshotUpload } from '../shared/export'
 import type { Msg, MsgResponse, SessionEnvironment } from '../shared/types'
 import { downloadStamp, zipToDataUrl, prunEmptyPages, bytesToBase64, mergeCaptureIntoSession } from './util'
-import { performSubmit, guardSession, SubmitGuardError } from './submit'
+import { performSubmit, guardSession } from './submit'
 import {
   OUTBOX_ALARM,
   loadOutbox,
@@ -514,7 +514,14 @@ async function handleSubmit(tabId: number | undefined): Promise<SubmitOutcome> {
  * dismissed or zipped the report while this retry was in flight, the slot is
  * empty or holds a different report, so we must not clear or resurrect it.
  */
+// Reentrancy guard: within one service-worker instance, keep at most one retry
+// in flight so an alarm firing while a reconcile-armed retry is mid-upload can't
+// double-POST the same report. Across SW instances (eviction + restart) the
+// server's session_id dedup is the backstop.
+let retryInFlight = false
+
 async function retryOutbox(): Promise<void> {
+  if (retryInFlight) return
   const job = await loadOutbox()
   if (!job || job.state !== 'queued') return
   const config = await loadConfig()
@@ -524,6 +531,7 @@ async function retryOutbox(): Promise<void> {
     }
     return
   }
+  retryInFlight = true
   try {
     await performSubmit(
       job.sessionSnapshot,
@@ -544,6 +552,8 @@ async function retryOutbox(): Promise<void> {
     if (next.state === 'queued' && next.nextAt !== null) {
       chrome.alarms.create(OUTBOX_ALARM, { when: next.nextAt })
     }
+  } finally {
+    retryInFlight = false
   }
 }
 
@@ -564,6 +574,12 @@ async function reconcileOutbox(): Promise<void> {
 
 chrome.runtime.onStartup.addListener(() => void reconcileOutbox())
 chrome.runtime.onInstalled.addListener(() => void reconcileOutbox())
+// A one-shot retry alarm is consumed when the retry starts, so a retry that
+// dies mid-flight leaves the job queued with no pending alarm. onStartup only
+// fires on browser launch — not on a normal SW wake — so also reconcile on
+// every SW cold start (popup open, message, alarm all re-execute this module),
+// which re-arms a stranded retry the next time anything touches the extension.
+void reconcileOutbox()
 
 export interface OutboxStatusData {
   present: boolean
