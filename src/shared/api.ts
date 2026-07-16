@@ -1,0 +1,156 @@
+// src/shared/api.ts
+// Typed client for the Orbiter intake API. Every failure surfaces as an
+// ApiError whose `retryable` flag drives the outbox decision: network / 5xx /
+// 429 are worth retrying, auth / access / validation errors fail fast.
+
+export type ApiErrorKind =
+  | 'auth'          // 401 — bad or revoked key
+  | 'forbidden'     // 403 — key valid, no access to the project
+  | 'validation'    // 400/404/413 and other 4xx — payload problem
+  | 'conflict'      // 409 — session already submitted by another user
+  | 'rate-limited'  // 429
+  | 'server'        // 5xx
+  | 'network'       // fetch rejected (offline, DNS, CORS)
+
+export class ApiError extends Error {
+  readonly kind: ApiErrorKind
+  readonly status: number | undefined
+  readonly code: string | undefined
+  readonly retryable: boolean
+
+  constructor(kind: ApiErrorKind, message: string, status?: number, code?: string) {
+    super(message)
+    this.name = 'ApiError'
+    this.kind = kind
+    this.status = status
+    this.code = code
+    this.retryable = kind === 'network' || kind === 'server' || kind === 'rate-limited'
+  }
+}
+
+export interface ApiCredentials {
+  apiBaseUrl: string
+  apiKey: string
+}
+
+interface Envelope<T> {
+  success: boolean
+  data: T
+  error?: { code?: string; message?: string }
+}
+
+function kindForStatus(status: number): ApiErrorKind {
+  if (status === 401) return 'auth'
+  if (status === 403) return 'forbidden'
+  if (status === 409) return 'conflict'
+  if (status === 429) return 'rate-limited'
+  if (status >= 500) return 'server'
+  return 'validation'
+}
+
+async function request<T>(creds: ApiCredentials, path: string, init?: RequestInit): Promise<T> {
+  let res: Response
+  try {
+    res = await fetch(`${creds.apiBaseUrl}${path}`, {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${creds.apiKey}`,
+        'Content-Type': 'application/json',
+        ...(init?.headers ?? {}),
+      },
+    })
+  } catch (err) {
+    throw new ApiError('network', `Cannot reach Orbiter: ${String(err)}`)
+  }
+
+  let envelope: Envelope<T> | null = null
+  try {
+    envelope = (await res.json()) as Envelope<T>
+  } catch {
+    envelope = null
+  }
+
+  if (!res.ok || !envelope?.success) {
+    throw new ApiError(
+      kindForStatus(res.status),
+      envelope?.error?.message ?? `Orbiter returned HTTP ${res.status}`,
+      res.status,
+      envelope?.error?.code,
+    )
+  }
+  return envelope.data
+}
+
+export interface ProjectSummary {
+  id: string
+  name: string
+}
+
+/** List the projects the key's owner can file into (server-side scoped by role). */
+export async function fetchProjects(creds: ApiCredentials): Promise<ProjectSummary[]> {
+  const data = await request<{ projects: { id: string; name: string }[] }>(
+    creds,
+    '/api/v1/projects?limit=100',
+  )
+  return data.projects.map((p) => ({ id: p.id, name: p.name }))
+}
+
+export interface UploadTicket {
+  uploadUrl: string | null
+  fileKey: string
+  publicUrl: string
+  fallback?: boolean
+}
+
+/**
+ * Ask Orbiter where to put a screenshot. Without base64Data this returns a
+ * presigned R2 PUT URL; when R2 is unconfigured the server answers 503
+ * R2_NOT_CONFIGURED (surfaced as ApiError.code) and the caller re-requests
+ * with base64Data to store the image inline.
+ */
+export function requestUpload(
+  creds: ApiCredentials,
+  body: { filename: string; contentType: string; base64Data?: string },
+): Promise<UploadTicket> {
+  return request<UploadTicket>(creds, '/api/v1/upload', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+/**
+ * PUT screenshot bytes to a presigned URL. Any failure is retryable: the
+ * outbox re-presigns on the next attempt, which also cures expired URLs.
+ */
+export async function putScreenshot(uploadUrl: string, bytes: Uint8Array): Promise<void> {
+  let res: Response
+  try {
+    res = await fetch(uploadUrl, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'image/png' },
+      body: bytes as unknown as BodyInit,
+    })
+  } catch (err) {
+    throw new ApiError('network', `Screenshot upload failed: ${String(err)}`)
+  }
+  if (!res.ok) {
+    throw new ApiError('server', `Screenshot upload failed: HTTP ${res.status}`, res.status)
+  }
+}
+
+export interface IntakeSubmitResult {
+  submissionId: string
+  duplicate: boolean
+  enrichmentStatus: string
+  bugs: { id: string; title: string }[]
+}
+
+export function submitIntake(
+  creds: ApiCredentials,
+  payload: { projectId: string; bundle: unknown },
+): Promise<IntakeSubmitResult> {
+  return request<IntakeSubmitResult>(creds, '/api/v1/intake/submissions', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
