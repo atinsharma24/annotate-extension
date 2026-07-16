@@ -162,7 +162,7 @@ test('annotate → capture → publish produces a valid, re-resolvable bundle (K
         notes: { text: string; priority?: number }[]
       }[]
     }
-    expect(ann.schema_version).toBe('1.2')
+    expect(ann.schema_version).toBe('1.3')
 
     const allElements = ann.pages.flatMap((p) => p.elements)
     expect(allElements.length).toBeGreaterThanOrEqual(5)

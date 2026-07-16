@@ -697,11 +697,18 @@ if (__E2E__) {
     return bytesToBase64(buildZip(pruned, chrome.runtime.getManifest().version))
   }
 
+  // Drive an outbox retry immediately (real alarms have a ≥30s floor, useless
+  // in a spec). Reuses the production retryOutbox path verbatim.
+  const retryOutboxNow = async (): Promise<void> => {
+    await retryOutbox()
+  }
+
   Object.assign(globalThis as Record<string, unknown>, {
     startSessionForTab,
     installBridgeForTab,
     captureForTab,
     discardForTest,
     publishDryRun,
+    retryOutboxNow,
   })
 }
