@@ -11,6 +11,8 @@ export default defineManifest({
   // chrome.action.onClicked no longer fires — the popup drives start/resume,
   // export, and discard via messages (START_SESSION / PUBLISH / DISCARD).
   action: { default_popup: 'src/popup/index.html' },
+  // Orbiter connection settings (base URL, API key, default project).
+  options_ui: { page: 'src/options/index.html', open_in_tab: true },
   background: { service_worker: 'src/background/index.ts', type: 'module' },
   icons: {},
   // The content script is injected on demand (chrome.scripting.executeScript);
