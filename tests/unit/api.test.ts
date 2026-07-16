@@ -91,6 +91,11 @@ describe('fetchProjects', () => {
     const [url] = fetchMock.mock.calls[0]!
     expect(url).toBe('https://orbiter.example.com/api/v1/projects?limit=100')
   })
+
+  it('returns an empty list on a malformed envelope (missing projects), no TypeError', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(200, { success: true, data: {} }))
+    expect(await fetchProjects(CREDS)).toEqual([])
+  })
 })
 
 describe('putScreenshot', () => {

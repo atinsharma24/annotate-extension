@@ -94,7 +94,18 @@ async function init(): Promise<void> {
   void testConnection(config.projectId)
 }
 
+// Editing the URL or key invalidates a project list fetched under the old
+// credentials — otherwise Save could persist new creds against a projectId that
+// doesn't exist under them (submit would then 403/404). Force a re-test.
+function invalidateOnEdit(): void {
+  if (projects.length === 0) return
+  showProjects([])
+  setStatus('Connection details changed — test the connection again.')
+}
+
 testBtn.addEventListener('click', () => void testConnection())
 saveBtn.addEventListener('click', () => void save())
 clearBtn.addEventListener('click', () => void clearAll())
+baseUrlInput.addEventListener('input', invalidateOnEdit)
+apiKeyInput.addEventListener('input', invalidateOnEdit)
 void init()

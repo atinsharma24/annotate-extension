@@ -50,28 +50,24 @@ export async function prepareScreenshot(dataUrl: string): Promise<Uint8Array> {
   if (typeof OffscreenCanvas === 'undefined' || typeof createImageBitmap === 'undefined') {
     return bytes
   }
+  let bitmap: ImageBitmap | undefined
   try {
-    const bitmap = await createImageBitmap(new Blob([bytes as unknown as BlobPart], { type: 'image/png' }))
+    bitmap = await createImageBitmap(new Blob([bytes as unknown as BlobPart], { type: 'image/png' }))
     const scale = MAX_EDGE_PX / Math.max(bitmap.width, bitmap.height)
-    if (scale >= 1) {
-      bitmap.close()
-      return bytes
-    }
+    if (scale >= 1) return bytes
     const canvas = new OffscreenCanvas(
       Math.round(bitmap.width * scale),
       Math.round(bitmap.height * scale),
     )
     const ctx = canvas.getContext('2d')
-    if (!ctx) {
-      bitmap.close()
-      return bytes
-    }
+    if (!ctx) return bytes
     ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
-    bitmap.close()
     const blob = await canvas.convertToBlob({ type: 'image/png' })
     return new Uint8Array(await blob.arrayBuffer())
   } catch {
     return bytes
+  } finally {
+    bitmap?.close()
   }
 }
 
@@ -151,10 +147,29 @@ export async function performSubmit(
   api: SubmitApi = realSubmitApi,
 ): Promise<IntakeSubmitResult> {
   guardSession(session)
+  // Pre-flight size tripwire BEFORE spending any uploads: the final bundle's
+  // size is dominated by annotation data (screenshots become short refs), so an
+  // over-cap bundle is over-cap regardless of upload outcome. Estimate with a
+  // placeholder ref per captured page so we bail early instead of orphaning R2
+  // objects. The post-upload check below still catches the inline-fallback case.
+  if (JSON.stringify(buildSubmissionPayload(session, estimateUploads(session))).length > MAX_BUNDLE_JSON_CHARS) {
+    throw new SubmitGuardError('Annotation bundle too large — export as zip instead')
+  }
   await uploadScreenshots(session, creds, uploaded, api)
   const bundle = buildSubmissionPayload(session, uploaded)
   if (JSON.stringify(bundle).length > MAX_BUNDLE_JSON_CHARS) {
     throw new SubmitGuardError('Annotation bundle too large — export as zip instead')
   }
   return api.submitIntake(creds, { projectId, bundle })
+}
+
+// Upper-bound-ish screenshot refs for the pre-flight estimate: a stand-in URL
+// roughly the length of a real R2 public URL for every page that has a capture.
+const PLACEHOLDER_REF: ScreenshotUpload = { file_key: 'x'.repeat(80), url: 'x'.repeat(120) }
+function estimateUploads(session: Session): Record<string, ScreenshotUpload> {
+  const refs: Record<string, ScreenshotUpload> = {}
+  for (const page of session.pages) {
+    if (page.screenshot) refs[page.page_id] = PLACEHOLDER_REF
+  }
+  return refs
 }

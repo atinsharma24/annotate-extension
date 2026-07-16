@@ -88,11 +88,13 @@ export interface ProjectSummary {
 
 /** List the projects the key's owner can file into (server-side scoped by role). */
 export async function fetchProjects(creds: ApiCredentials): Promise<ProjectSummary[]> {
-  const data = await request<{ projects: { id: string; name: string }[] }>(
+  const data = await request<{ projects?: { id: string; name: string }[] }>(
     creds,
     '/api/v1/projects?limit=100',
   )
-  return data.projects.map((p) => ({ id: p.id, name: p.name }))
+  // Guard the shape: a malformed 200 envelope (missing `projects`) shouldn't
+  // throw a bare TypeError — surface an empty list the caller renders cleanly.
+  return (data?.projects ?? []).map((p) => ({ id: p.id, name: p.name }))
 }
 
 export interface UploadTicket {

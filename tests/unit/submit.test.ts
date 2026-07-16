@@ -189,7 +189,7 @@ describe('performSubmit', () => {
     expect(JSON.stringify(payload.bundle)).not.toContain('base64,aGVsbG8') // no inline pixels in the R2 path
   })
 
-  it('rejects an oversized bundle before POSTing', async () => {
+  it('rejects an oversized bundle before uploading OR POSTing (no orphaned R2 objects)', async () => {
     const api = fakeApi()
     const hugeNote = 'x'.repeat(5_000_000)
     await expect(
@@ -201,6 +201,9 @@ describe('performSubmit', () => {
         api,
       ),
     ).rejects.toThrow(/too large/)
+    // Pre-flight guard bails before spending any uploads.
+    expect(api.requestUpload).not.toHaveBeenCalled()
+    expect(api.putScreenshot).not.toHaveBeenCalled()
     expect(api.submitIntake).not.toHaveBeenCalled()
   })
 })
