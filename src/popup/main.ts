@@ -4,7 +4,15 @@
 // all decision/formatting logic lives in ./render (unit-tested); this file is
 // just DOM wiring and message round-trips.
 import type { Msg, MsgResponse } from '../shared/types'
-import { describeStatus, stateFromResponse, type StatusData } from './render'
+import {
+  describeStatus,
+  stateFromResponse,
+  describeOutbox,
+  describeSubmitSuccess,
+  describeSubmitError,
+  type StatusData,
+  type SubmitOutcomeData,
+} from './render'
 
 const RESTRICTED_MSG = "Can't annotate this page (browser pages are blocked)."
 
@@ -48,9 +56,41 @@ async function startSession(button: HTMLButtonElement): Promise<void> {
   else showMessage(res.error || 'Could not start annotating.')
 }
 
+// --- Queued/dead Orbiter report banner ----------------------------------------
+
+function buildOutboxSection(data: StatusData | undefined): HTMLElement | null {
+  const outbox = data?.outbox
+  const text = describeOutbox(outbox, Date.now())
+  if (!text || !outbox) return null
+
+  const wrap = el('div', { className: 'actions' })
+  wrap.append(
+    el('p', { className: `msg${outbox.state === 'dead' ? ' msg-error' : ''}`, textContent: text }),
+  )
+  if (outbox.state === 'dead') {
+    const download = el('button', { className: 'btn-ghost', textContent: 'Download zip instead' })
+    download.addEventListener('click', () => {
+      download.disabled = true
+      void send({ kind: 'OUTBOX_EXPORT_ZIP' }).then(() => window.close())
+    })
+    const dismiss = el('button', { className: 'btn-danger', textContent: 'Dismiss report' })
+    dismiss.addEventListener('click', () => {
+      dismiss.disabled = true
+      void send({ kind: 'OUTBOX_DISMISS' }).then(() => void init())
+    })
+    wrap.append(download, dismiss)
+  }
+  return wrap
+}
+
+function appendOutbox(data: StatusData | undefined): void {
+  const section = buildOutboxSection(data)
+  if (section) app.append(el('div', { className: 'divider' }), section)
+}
+
 // --- No-session screen -------------------------------------------------------
 
-function renderNone(): void {
+function renderNone(data?: StatusData): void {
   clear()
   app.append(el('h1', { className: 'title', textContent: 'Annotate' }))
   const start = el('button', {
@@ -59,14 +99,24 @@ function renderNone(): void {
   })
   start.addEventListener('click', () => void startSession(start))
   app.append(el('div', { className: 'actions' }, [start]))
+  if (!data?.configured) appendConnectLink()
+  appendOutbox(data)
+}
+
+/** Subtle path into the options page while Orbiter isn't configured. */
+function appendConnectLink(): void {
+  const link = el('button', { className: 'btn-ghost', textContent: 'Connect to Orbiter…' })
+  link.addEventListener('click', () => void chrome.runtime.openOptionsPage())
+  app.append(el('div', { className: 'actions' }, [link]))
 }
 
 // --- Restricted screen -------------------------------------------------------
 
-function renderRestricted(): void {
+function renderRestricted(data?: StatusData): void {
   clear()
   app.append(el('h1', { className: 'title', textContent: 'Annotate' }))
   showMessage(RESTRICTED_MSG)
+  appendOutbox(data)
 }
 
 // --- Active-session screen ---------------------------------------------------
@@ -78,13 +128,29 @@ function renderActive(data: StatusData): void {
   const annotate = el('button', { className: 'btn-primary', textContent: 'Annotate this page' })
   annotate.addEventListener('click', () => void startSession(annotate))
 
-  const exportBtn = el('button', { className: 'btn-ghost', textContent: '📤 Export feedback' })
-  exportBtn.addEventListener('click', () => void doExport(exportBtn))
+  const actions = el('div', { className: 'actions' }, [annotate])
 
-  const actions = el('div', { className: 'actions' }, [annotate, exportBtn])
+  if (data.configured) {
+    // Connected: Orbiter submit is the primary exit; zip export demoted.
+    const submitLabel = data.projectName
+      ? `📨 Send to Orbiter · ${data.projectName}`
+      : '📨 Send to Orbiter'
+    const submit = el('button', { className: 'btn-primary', textContent: submitLabel })
+    submit.addEventListener('click', () => void doSubmit(submit, submitLabel))
+    const exportBtn = el('button', { className: 'btn-ghost', textContent: 'Export zip' })
+    exportBtn.addEventListener('click', () => void doExport(exportBtn))
+    actions.append(submit, exportBtn)
+  } else {
+    const exportBtn = el('button', { className: 'btn-ghost', textContent: '📤 Export feedback' })
+    exportBtn.addEventListener('click', () => void doExport(exportBtn))
+    actions.append(exportBtn)
+  }
+
   actions.append(el('div', { className: 'divider' }))
   actions.append(buildDiscard())
   app.append(actions)
+  if (!data.configured) appendConnectLink()
+  appendOutbox(data)
 }
 
 async function doExport(button: HTMLButtonElement): Promise<void> {
@@ -97,6 +163,20 @@ async function doExport(button: HTMLButtonElement): Promise<void> {
   }
   button.disabled = false
   showMessage(res.error || 'Export failed.')
+}
+
+async function doSubmit(button: HTMLButtonElement, idleLabel: string): Promise<void> {
+  button.disabled = true
+  button.textContent = 'Submitting…'
+  const res = await send({ kind: 'SUBMIT' })
+  if (res.ok) {
+    button.textContent = describeSubmitSuccess((res.data ?? { status: 'submitted' }) as SubmitOutcomeData)
+    setTimeout(() => window.close(), 1800)
+    return
+  }
+  button.disabled = false
+  button.textContent = idleLabel
+  showMessage(describeSubmitError(res.error || 'Submit failed.'))
 }
 
 /** Discard control with an inline "Really discard? Yes / No" confirm swap. */
@@ -140,9 +220,10 @@ async function confirmDiscard(yes: HTMLButtonElement, no: HTMLButtonElement): Pr
 async function init(): Promise<void> {
   const res = await send({ kind: 'SESSION_STATUS' })
   const state = stateFromResponse(res)
-  if (state === 'active') renderActive((res.ok ? res.data : {}) as StatusData)
-  else if (state === 'restricted') renderRestricted()
-  else renderNone()
+  const data = (res.ok ? res.data : {}) as StatusData
+  if (state === 'active') renderActive(data)
+  else if (state === 'restricted') renderRestricted(data)
+  else renderNone(data)
 }
 
 void init()

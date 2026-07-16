@@ -4,11 +4,30 @@
 // wiring that calls into these.
 import type { MsgResponse } from '../shared/types'
 
+/** Mirror of the background's OutboxStatusData (queued/dead Orbiter report). */
+export interface OutboxInfo {
+  present: boolean
+  state?: 'queued' | 'dead'
+  attempts?: number
+  nextAt?: number | null
+  lastError?: string
+}
+
 /** Shape of the SESSION_STATUS response payload (see background handleSessionStatus). */
 export interface StatusData {
   active: boolean
   pageCount?: number
   annotationCounts?: { elements: number; drawings: number; notes: number }
+  configured?: boolean
+  projectName?: string
+  outbox?: OutboxInfo
+}
+
+/** Mirror of the background's SubmitOutcome. */
+export interface SubmitOutcomeData {
+  status: 'submitted' | 'queued'
+  bugs?: { id: string; title: string }[]
+  nextRetryAt?: number
 }
 
 /** Which screen the popup should show. */
@@ -42,4 +61,56 @@ export function stateFromResponse(res: MsgResponse): PopupState {
     return data?.active ? 'active' : 'none'
   }
   return res.error === 'restricted' ? 'restricted' : 'none'
+}
+
+/** Banner line for a queued/dead Orbiter report, or null when there is none. */
+export function describeOutbox(outbox: OutboxInfo | undefined, now: number): string | null {
+  if (!outbox?.present) return null
+  if (outbox.state === 'dead') {
+    return 'A report failed to submit — download it as a zip below.'
+  }
+  if (typeof outbox.nextAt === 'number') {
+    if (outbox.nextAt <= now) return '1 report queued — retrying now'
+    const mins = Math.max(1, Math.round((outbox.nextAt - now) / 60_000))
+    return `1 report queued — next retry in ~${mins}m`
+  }
+  return '1 report queued — retrying automatically'
+}
+
+/** Button label after a successful SUBMIT round-trip. */
+export function describeSubmitSuccess(data: SubmitOutcomeData): string {
+  if (data.status === 'queued') return 'Queued ✓ — will retry automatically'
+  const bugId = data.bugs?.[0]?.id
+  return bugId ? `Submitted ✓ — bug #${bugId.slice(-6)}` : 'Submitted ✓'
+}
+
+const API_ERROR_KINDS = new Set([
+  'auth',
+  'forbidden',
+  'validation',
+  'conflict',
+  'rate-limited',
+  'server',
+  'network',
+])
+
+/**
+ * Human copy for a failed SUBMIT. The background encodes ApiErrors as
+ * "kind:message"; anything else passes through unchanged.
+ */
+export function describeSubmitError(error: string): string {
+  const idx = error.indexOf(':')
+  const kind = idx === -1 ? '' : error.slice(0, idx)
+  const message = idx === -1 ? error : error.slice(idx + 1)
+  if (!API_ERROR_KINDS.has(kind)) return error
+  switch (kind) {
+    case 'auth':
+      return 'API key rejected — open Options and check it.'
+    case 'forbidden':
+      return 'No access to the configured project — open Options and re-pick it.'
+    case 'network':
+      return "Couldn't reach Orbiter — check your connection."
+    default:
+      return message
+  }
 }
