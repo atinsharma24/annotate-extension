@@ -145,6 +145,10 @@ export interface IntakeSubmitResult {
   duplicate: boolean
   enrichmentStatus: string
   bugs: { id: string; title: string }[]
+  // Optional: older servers omit it entirely. Triage creates a task for feature
+  // requests and for P0/P1 defects, so a submission can yield tasks as well as
+  // bugs.
+  tasks?: { id: string; title: string; taskNumber?: number }[]
 }
 
 export function submitIntake(
