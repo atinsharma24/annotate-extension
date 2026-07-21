@@ -27,6 +27,7 @@ export interface StatusData {
 export interface SubmitOutcomeData {
   status: 'submitted' | 'queued'
   bugs?: { id: string; title: string }[]
+  review?: boolean
   nextRetryAt?: number
 }
 
@@ -81,7 +82,8 @@ export function describeOutbox(outbox: OutboxInfo | undefined, now: number): str
 export function describeSubmitSuccess(data: SubmitOutcomeData): string {
   if (data.status === 'queued') return 'Queued ✓ — will retry automatically'
   const bugId = data.bugs?.[0]?.id
-  return bugId ? `Submitted ✓ — bug #${bugId.slice(-6)}` : 'Submitted ✓'
+  if (bugId) return `Submitted ✓ — bug #${bugId.slice(-6)}`
+  return data.review ? 'Submitted for review ✓' : 'Submitted ✓'
 }
 
 const API_ERROR_KINDS = new Set([

@@ -112,6 +112,12 @@ describe('describeSubmitSuccess', () => {
     expect(describeSubmitSuccess({ status: 'submitted' })).toBe('Submitted ✓')
   })
 
+  it('describes a review-inbox submit', () => {
+    expect(
+      describeSubmitSuccess({ status: 'submitted', bugs: [], review: true }),
+    ).toBe('Submitted for review ✓')
+  })
+
   it('describes the queued outcome', () => {
     expect(describeSubmitSuccess({ status: 'queued', nextRetryAt: 1 })).toContain('Queued')
   })

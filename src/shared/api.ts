@@ -143,8 +143,14 @@ export async function putScreenshot(uploadUrl: string, bytes: Uint8Array): Promi
 export interface IntakeSubmitResult {
   submissionId: string
   duplicate: boolean
-  enrichmentStatus: string
-  bugs: { id: string; title: string }[]
+  // Review-inbox servers: the submission waits for human review; no tickets
+  // exist yet. 'pending' | 'published' | 'dismissed'.
+  status?: string
+  // Enrichment-era servers only; review-inbox servers omit it.
+  enrichmentStatus?: string
+  // Empty (or absent) on review-inbox servers — tickets are created later,
+  // when the report is published from the inbox.
+  bugs?: { id: string; title: string }[]
   // Optional: older servers omit it entirely. Triage creates a task for feature
   // requests and for P0/P1 defects, so a submission can yield tasks as well as
   // bugs.

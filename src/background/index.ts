@@ -424,6 +424,9 @@ async function finishSession(tabId: number | undefined): Promise<void> {
 export interface SubmitOutcome {
   status: 'submitted' | 'queued'
   bugs?: { id: string; title: string }[]
+  // True when the server holds the report in a review inbox instead of
+  // creating tickets immediately.
+  review?: boolean
   nextRetryAt?: number
 }
 
@@ -473,7 +476,11 @@ async function handleSubmit(tabId: number | undefined): Promise<SubmitOutcome> {
   try {
     const result = await performSubmit(pruned, config.projectId, creds, uploaded)
     await finishSession(tabId)
-    return { status: 'submitted', bugs: result.bugs }
+    return {
+      status: 'submitted',
+      bugs: result.bugs,
+      review: result.status === 'pending',
+    }
   } catch (err) {
     if (err instanceof ApiError && err.retryable) {
       const job = markFailure(

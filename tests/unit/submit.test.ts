@@ -174,7 +174,7 @@ describe('performSubmit', () => {
       api,
     )
 
-    expect(result.bugs[0]!.id).toBe('b1')
+    expect(result.bugs![0]!.id).toBe('b1')
     const payload = (api.submitIntake as ReturnType<typeof vi.fn>).mock.calls[0]![1] as {
       projectId: string
       bundle: { schema_version: string; pages: { page_id: string; screenshot: unknown }[] }
