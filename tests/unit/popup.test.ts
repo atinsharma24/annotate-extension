@@ -105,17 +105,17 @@ describe('describeSubmitSuccess', () => {
   it('shows the created bug short id', () => {
     expect(
       describeSubmitSuccess({ status: 'submitted', bugs: [{ id: 'abc123def456', title: 'T' }] }),
-    ).toBe('Submitted ✓ — bug #def456')
+    ).toBe('Submitted — bug #def456')
   })
 
   it('handles a submit with no bug detail', () => {
-    expect(describeSubmitSuccess({ status: 'submitted' })).toBe('Submitted ✓')
+    expect(describeSubmitSuccess({ status: 'submitted' })).toBe('Submitted')
   })
 
   it('describes a review-inbox submit', () => {
     expect(
       describeSubmitSuccess({ status: 'submitted', bugs: [], review: true }),
-    ).toBe('Submitted for review ✓')
+    ).toBe('Submitted for review')
   })
 
   it('describes the queued outcome', () => {

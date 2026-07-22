@@ -80,10 +80,12 @@ export function describeOutbox(outbox: OutboxInfo | undefined, now: number): str
 
 /** Button label after a successful SUBMIT round-trip. */
 export function describeSubmitSuccess(data: SubmitOutcomeData): string {
-  if (data.status === 'queued') return 'Queued ✓ — will retry automatically'
+  // No ✓ dingbat — §3 retires all emoji; the popup conveys success with the
+  // redrawn `check` line-icon swapped onto the button (see main.ts markSuccess).
+  if (data.status === 'queued') return 'Queued — will retry automatically'
   const bugId = data.bugs?.[0]?.id
-  if (bugId) return `Submitted ✓ — bug #${bugId.slice(-6)}`
-  return data.review ? 'Submitted for review ✓' : 'Submitted ✓'
+  if (bugId) return `Submitted — bug #${bugId.slice(-6)}`
+  return data.review ? 'Submitted for review' : 'Submitted'
 }
 
 const API_ERROR_KINDS = new Set([

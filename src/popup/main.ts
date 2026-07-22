@@ -2,10 +2,14 @@
 // Action-popup entry point: the single way to start/resume, export, or discard a
 // session now that the manifest has a default_popup. Kept intentionally thin —
 // all decision/formatting logic lives in ./render (unit-tested); this file is
-// just DOM wiring and message round-trips.
+// just DOM wiring and message round-trips. The visual layer is token-driven
+// (see index.html + the injected themeCss('root') block) so it reads as a
+// sibling of the on-page overlay.
 import type { Msg, MsgResponse } from '../shared/types'
+import { icon, type IconName } from '../content/icons'
+import { themeCss, applyDocumentTheme } from '../shared/theme'
+import { loadTheme } from '../shared/config'
 import {
-  describeStatus,
   stateFromResponse,
   describeOutbox,
   describeSubmitSuccess,
@@ -15,6 +19,16 @@ import {
 } from './render'
 
 const RESTRICTED_MSG = "Can't annotate this page (browser pages are blocked)."
+
+// --- Theme bootstrap ---------------------------------------------------------
+// Inject the shared --an-* token block (light + dark) as the single source of
+// truth, then resolve data-theme. Seed synchronously to avoid a flash, then
+// refine from the saved preference once storage resolves.
+const themeStyle = document.createElement('style')
+themeStyle.textContent = themeCss('root')
+document.head.prepend(themeStyle)
+applyDocumentTheme('system')
+void loadTheme().then(applyDocumentTheme)
 
 const app = document.getElementById('app') as HTMLElement
 
@@ -33,8 +47,62 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node
 }
 
+/** A button carrying a leading redrawn icon + a `.lbl` text span (so transient
+ *  label swaps via setLabel keep the icon). */
+function iconBtn(className: string, name: IconName, label: string): HTMLButtonElement {
+  const btn = el('button', { className })
+  const ico = el('span', { className: 'an-ico' })
+  ico.setAttribute('aria-hidden', 'true')
+  ico.innerHTML = icon(name, { size: 16 })
+  btn.append(ico, el('span', { className: 'lbl', textContent: label }))
+  return btn
+}
+
+/** Swap a button's visible label without discarding its leading icon. */
+function setLabel(btn: HTMLButtonElement, text: string): void {
+  const lbl = btn.querySelector<HTMLElement>('.lbl')
+  if (lbl) lbl.textContent = text
+  else btn.textContent = text
+}
+
+/** Show a success state on a button: swap its leading icon to the redrawn check
+ *  and set the label — no ✓ dingbat (§3 retires all emoji). */
+function markSuccess(btn: HTMLButtonElement, text: string): void {
+  const ico = btn.querySelector<HTMLElement>('.an-ico')
+  if (ico) ico.innerHTML = icon('check', { size: 16 })
+  setLabel(btn, text)
+}
+
 function clear(): void {
   app.replaceChildren()
+}
+
+/** Brand header: the gradient mark + "Annotate" wordmark, with an optional
+ *  session-summary subtitle. */
+function header(subtitle?: string): HTMLElement {
+  const head = el('div', { className: 'an-head' })
+  const mark = el('div', { className: 'an-mark' })
+  mark.setAttribute('aria-hidden', 'true')
+  mark.innerHTML = icon('brand', { size: 18 })
+  const col = el('div')
+  col.append(el('div', { className: 'an-wordmark', textContent: 'Annotate' }))
+  if (subtitle) col.append(el('div', { className: 'an-sub', textContent: subtitle }))
+  head.append(mark, col)
+  return head
+}
+
+/** Discrete, bolded per-type counts for the active session (§5 E3 stat row). */
+function statRow(data: StatusData): HTMLElement {
+  const c = data.annotationCounts ?? { elements: 0, drawings: 0, notes: 0 }
+  const pages = data.pageCount ?? 0
+  const stat = (n: number, singular: string): HTMLElement =>
+    el('span', {}, [el('b', { textContent: String(n) }), ` ${singular}${n === 1 ? '' : 's'}`])
+  return el('div', { className: 'an-stat' }, [
+    stat(c.elements, 'pin'),
+    stat(c.notes, 'note'),
+    stat(c.drawings, 'drawing'),
+    stat(pages, 'page'),
+  ])
 }
 
 function showMessage(text: string, kind: 'error' | 'ok' = 'error'): HTMLParagraphElement {
@@ -56,48 +124,52 @@ async function startSession(button: HTMLButtonElement): Promise<void> {
   else showMessage(res.error || 'Could not start annotating.')
 }
 
-// --- Queued/dead Orbiter report banner ----------------------------------------
+// --- Queued/dead Orbiter report alert -----------------------------------------
 
 function buildOutboxSection(data: StatusData | undefined): HTMLElement | null {
   const outbox = data?.outbox
   const text = describeOutbox(outbox, Date.now())
   if (!text || !outbox) return null
 
-  const wrap = el('div', { className: 'actions' })
-  wrap.append(
-    el('p', { className: `msg${outbox.state === 'dead' ? ' msg-error' : ''}`, textContent: text }),
-  )
+  const dead = outbox.state === 'dead'
+  const alert = el('div', { className: `an-alert${dead ? ' is-dead' : ''}` })
+  alert.setAttribute('role', dead ? 'alert' : 'status')
+
+  const head = el('div', { className: 'an-alert-head' })
+  const ico = el('span', { className: 'an-ico' })
+  ico.setAttribute('aria-hidden', 'true')
+  ico.innerHTML = icon(dead ? 'warning' : 'clock', { size: 15 })
+  head.append(ico, el('span', { textContent: text }))
+
   // Recovery controls for BOTH states: a queued report auto-retries but the
   // user still needs an escape hatch (salvage it as a zip, or drop it so a new
   // session can be submitted); a dead report has exhausted its retries.
-  const download = el('button', { className: 'btn-ghost', textContent: 'Download as zip' })
+  const download = iconBtn('btn-ghost', 'download', 'Download as zip')
   download.addEventListener('click', () => {
     download.disabled = true
     void send({ kind: 'OUTBOX_EXPORT_ZIP' }).then(() => window.close())
   })
-  const dismiss = el('button', { className: 'btn-danger', textContent: 'Dismiss report' })
+  const dismiss = iconBtn('btn-danger', 'x', 'Dismiss report')
   dismiss.addEventListener('click', () => {
     dismiss.disabled = true
     void send({ kind: 'OUTBOX_DISMISS' }).then(() => void init())
   })
-  wrap.append(download, dismiss)
-  return wrap
+  const acts = el('div', { className: 'an-alert-actions' }, [download, dismiss])
+  alert.append(head, acts)
+  return alert
 }
 
 function appendOutbox(data: StatusData | undefined): void {
   const section = buildOutboxSection(data)
-  if (section) app.append(el('div', { className: 'divider' }), section)
+  if (section) app.append(section)
 }
 
 // --- No-session screen -------------------------------------------------------
 
 function renderNone(data?: StatusData): void {
   clear()
-  app.append(el('h1', { className: 'title', textContent: 'Annotate' }))
-  const start = el('button', {
-    className: 'btn-primary',
-    textContent: 'Start annotating this page',
-  })
+  app.append(header('Turn a click into a ticket.'))
+  const start = iconBtn('btn-primary', 'draw', 'Start annotating this page')
   start.addEventListener('click', () => void startSession(start))
   app.append(el('div', { className: 'actions' }, [start]))
   if (!data?.configured) appendConnectLink()
@@ -106,7 +178,7 @@ function renderNone(data?: StatusData): void {
 
 /** Subtle path into the options page while Orbiter isn't configured. */
 function appendConnectLink(): void {
-  const link = el('button', { className: 'btn-ghost', textContent: 'Connect to Orbiter…' })
+  const link = iconBtn('btn-ghost', 'link', 'Connect to Orbiter…')
   link.addEventListener('click', () => void chrome.runtime.openOptionsPage())
   app.append(el('div', { className: 'actions' }, [link]))
 }
@@ -115,7 +187,7 @@ function appendConnectLink(): void {
 
 function renderRestricted(data?: StatusData): void {
   clear()
-  app.append(el('h1', { className: 'title', textContent: 'Annotate' }))
+  app.append(header())
   showMessage(RESTRICTED_MSG)
   appendOutbox(data)
 }
@@ -124,9 +196,13 @@ function renderRestricted(data?: StatusData): void {
 
 function renderActive(data: StatusData): void {
   clear()
-  app.append(el('h1', { className: 'title', textContent: describeStatus(data) }))
+  app.append(header())
+  app.append(statRow(data))
 
-  const annotate = el('button', { className: 'btn-primary', textContent: 'Annotate this page' })
+  // One gradient primary per state (§5 E3 / principle 2): connected → "Send to
+  // Orbiter" is the primary and re-annotating is a ghost; unconnected → the
+  // annotate CTA is itself the primary.
+  const annotate = iconBtn(data.configured ? 'btn-ghost' : 'btn-primary', 'draw', 'Annotate this page')
   annotate.addEventListener('click', () => void startSession(annotate))
 
   const actions = el('div', { className: 'actions' }, [annotate])
@@ -134,23 +210,23 @@ function renderActive(data: StatusData): void {
   if (data.configured) {
     // Connected: Orbiter submit is the primary exit; zip export demoted.
     const submitLabel = data.projectName
-      ? `📨 Send to Orbiter · ${data.projectName}`
-      : '📨 Send to Orbiter'
-    const submit = el('button', { className: 'btn-primary', textContent: submitLabel })
+      ? `Send to Orbiter · ${data.projectName}`
+      : 'Send to Orbiter'
+    const submit = iconBtn('btn-primary', 'send', submitLabel)
     // A queued/failed report owns the single outbox slot; a new submit would be
     // refused until it's resolved. Disable rather than let the click error out —
-    // the recovery controls are in the outbox banner below.
+    // the recovery controls are in the outbox alert below.
     if (data.outbox?.present) {
       submit.disabled = true
       submit.title = 'Resolve the pending report below before submitting a new one.'
     } else {
       submit.addEventListener('click', () => void doSubmit(submit, submitLabel))
     }
-    const exportBtn = el('button', { className: 'btn-ghost', textContent: 'Export zip' })
+    const exportBtn = iconBtn('btn-ghost', 'download', 'Export zip')
     exportBtn.addEventListener('click', () => void doExport(exportBtn))
     actions.append(submit, exportBtn)
   } else {
-    const exportBtn = el('button', { className: 'btn-ghost', textContent: '📤 Export feedback' })
+    const exportBtn = iconBtn('btn-ghost', 'download', 'Export feedback')
     exportBtn.addEventListener('click', () => void doExport(exportBtn))
     actions.append(exportBtn)
   }
@@ -166,7 +242,7 @@ async function doExport(button: HTMLButtonElement): Promise<void> {
   button.disabled = true
   const res = await send({ kind: 'PUBLISH' })
   if (res.ok) {
-    button.textContent = 'Exported ✓ — check Downloads'
+    markSuccess(button, 'Exported — check Downloads')
     setTimeout(() => window.close(), 1500)
     return
   }
@@ -176,15 +252,15 @@ async function doExport(button: HTMLButtonElement): Promise<void> {
 
 async function doSubmit(button: HTMLButtonElement, idleLabel: string): Promise<void> {
   button.disabled = true
-  button.textContent = 'Submitting…'
+  setLabel(button, 'Submitting…')
   const res = await send({ kind: 'SUBMIT' })
   if (res.ok) {
-    button.textContent = describeSubmitSuccess((res.data ?? { status: 'submitted' }) as SubmitOutcomeData)
+    markSuccess(button, describeSubmitSuccess((res.data ?? { status: 'submitted' }) as SubmitOutcomeData))
     setTimeout(() => window.close(), 1800)
     return
   }
   button.disabled = false
-  button.textContent = idleLabel
+  setLabel(button, idleLabel)
   showMessage(describeSubmitError(res.error || 'Submit failed.'))
 }
 
@@ -192,7 +268,7 @@ async function doSubmit(button: HTMLButtonElement, idleLabel: string): Promise<v
 function buildDiscard(): HTMLElement {
   const wrap = el('div')
 
-  const discard = el('button', { className: 'btn-danger', textContent: 'Discard session' })
+  const discard = iconBtn('btn-danger', 'discard', 'Discard session')
   discard.addEventListener('click', () => {
     wrap.replaceChildren(buildConfirm(wrap, discard))
   })
