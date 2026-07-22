@@ -135,7 +135,8 @@ test('QA sweep: manifest, overlay isolation, annotation engine, metadata, bundle
     expect(stored.note!.text).toBe('checkout button does nothing')
     expect(stored.note!.priority).toBe(1)
     expect(stored.drawing!.type).toBe('rect')
-    expect(String(stored.drawing!.color).toLowerCase()).toBe('#ff3333')
+    // Default ink is now the token red #ef4444 (was #ff3333) — see theme.ts.
+    expect(String(stored.drawing!.color).toLowerCase()).toBe('#ef4444')
 
     // ---- §8 undo removes the most recent creation (the drawing) ------------
     expect(await page.evaluate(() => (window as unknown as { __annotateTestApi: Api }).__annotateTestApi.undo())).toBe(true)

@@ -2,10 +2,10 @@
 // scoped <style> (every class prefixed .annotate-panel) so it can't collide with
 // styles.ts. The caller appends `el` into the shadow root's chrome layer.
 //
-// Dark theme matches the toolbar visual language read from styles.ts:
-//   surface  rgba(24,24,28,0.96)   accent #4463f0   text #e8e8ec
-// Chip accents: elements red, notes yellow, drawings neutral.
+// Fully token-driven (var(--an-*)) so it inherits the overlay's light/dark theme
+// from the shadow host. Priority chips use the shared token palette.
 import type { Session, PageEntry } from '../shared/types'
+import { icon, iconEl } from './icons'
 
 export type JumpKind = 'element' | 'note' | 'drawing'
 
@@ -36,13 +36,6 @@ export interface Panel {
   toggle(): void
   refresh(): void
   readonly isOpen: boolean
-}
-
-// Priority palette (P1 highest): red / orange / slate gray. Matches text.ts.
-const PRIORITY_COLORS: Record<1 | 2 | 3, string> = {
-  1: '#e5484d',
-  2: '#f5a524',
-  3: '#8b8d98',
 }
 
 function truncate(s: string, max: number): string {
@@ -119,7 +112,7 @@ export function createPanel(deps: PanelDeps): Panel {
     del.className = 'annotate-panel-del'
     del.title = 'Delete'
     del.setAttribute('aria-label', 'Delete')
-    del.textContent = '×'
+    del.innerHTML = icon('x', { size: 14 })
     del.addEventListener('click', (e) => {
       e.stopPropagation()
       onDel()
@@ -136,7 +129,7 @@ export function createPanel(deps: PanelDeps): Panel {
     chip.style.cssText =
       `flex:none;min-width:20px;height:18px;padding:0 5px;border-radius:9px;` +
       `font-weight:700;font-size:10px;line-height:18px;text-align:center;` +
-      `color:#ffffff;background:${PRIORITY_COLORS[priority]};`
+      `color:var(--an-on-accent);background:var(--an-p${priority});`
     return chip
   }
 
@@ -158,7 +151,7 @@ export function createPanel(deps: PanelDeps): Panel {
     edit.className = 'annotate-panel-edit'
     edit.title = 'Edit note'
     edit.setAttribute('aria-label', 'Edit note')
-    edit.textContent = '✎'
+    edit.innerHTML = icon('draw', { size: 14 })
     edit.addEventListener('click', (e) => {
       e.stopPropagation()
       startEdit(row, page.page_id, note)
@@ -193,11 +186,13 @@ export function createPanel(deps: PanelDeps): Panel {
     const updatePri = (): void => {
       ;([1, 2, 3] as const).forEach((lvl) => {
         const chip = priChips[lvl]
-        const color = PRIORITY_COLORS[lvl]
+        // Theme-aware priority token so inactive chip text keeps AA contrast in
+        // dark; --an-on-accent for the active (filled) chip.
+        const token = `var(--an-p${lvl})`
         const active = editPriority === lvl
-        chip.style.background = active ? color : 'transparent'
-        chip.style.color = active ? '#ffffff' : color
-        chip.style.borderColor = color
+        chip.style.background = active ? token : 'transparent'
+        chip.style.color = active ? 'var(--an-on-accent)' : token
+        chip.style.borderColor = token
         chip.setAttribute('aria-pressed', active ? 'true' : 'false')
       })
     }
@@ -288,10 +283,10 @@ export function createPanel(deps: PanelDeps): Panel {
     const badge = document.createElement('div')
     if (page.captured_at) {
       badge.className = 'annotate-panel-captured'
-      badge.textContent = '✓ captured'
+      badge.append(iconEl('check', { size: 13 }), document.createTextNode('captured'))
     } else {
       badge.className = 'annotate-panel-uncaptured'
-      badge.textContent = '○ not snapshotted'
+      badge.append(iconEl('circle-dashed', { size: 13 }), document.createTextNode('not snapshotted'))
     }
     head.appendChild(badge)
 
@@ -300,7 +295,7 @@ export function createPanel(deps: PanelDeps): Panel {
       const resnap = document.createElement('button')
       resnap.type = 'button'
       resnap.className = 'annotate-panel-resnap'
-      resnap.textContent = '📸 Re-snapshot this page'
+      resnap.append(iconEl('camera', { size: 15 }), document.createTextNode('Re-snapshot this page'))
       resnap.addEventListener('click', (e) => {
         e.stopPropagation()
         deps.onResnapshot!(page.page_id)
@@ -345,17 +340,22 @@ export function createPanel(deps: PanelDeps): Panel {
 
     const header = document.createElement('div')
     header.className = 'annotate-panel-header'
+    const headLeft = document.createElement('div')
+    headLeft.className = 'annotate-panel-headleft'
+    const brand = iconEl('panel', { size: 18 })
+    brand.className = 'annotate-panel-headicon'
     const htitle = document.createElement('span')
     htitle.className = 'annotate-panel-headtitle'
     htitle.textContent = `Session — ${session.pages.length} page${session.pages.length === 1 ? '' : 's'}`
-    header.appendChild(htitle)
+    headLeft.append(brand, htitle)
+    header.appendChild(headLeft)
 
     const close = document.createElement('button')
     close.type = 'button'
     close.className = 'annotate-panel-close'
     close.title = 'Close'
     close.setAttribute('aria-label', 'Close')
-    close.textContent = '×'
+    close.innerHTML = icon('x', { size: 16 })
     close.addEventListener('click', () => setOpen(false))
     header.appendChild(close)
     body.appendChild(header)
@@ -393,15 +393,16 @@ const PANEL_CSS = `
   position: fixed;
   top: 0;
   right: 0;
-  width: 320px;
+  width: 340px;
   height: 100%;
   z-index: 2147483646;
   transform: translateX(100%);
-  transition: transform 200ms ease;
-  background: rgba(24, 24, 28, 0.96);
-  box-shadow: -6px 0 24px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(255, 255, 255, 0.08);
-  color: #e8e8ec;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  transition: transform var(--an-dur-panel) var(--an-ease-out);
+  background: var(--an-bg-surface);
+  box-shadow: var(--an-shadow-lg);
+  border-left: 1px solid var(--an-border-subtle);
+  color: var(--an-text-primary);
+  font-family: var(--an-font-sans);
   font-size: 13px;
   line-height: 1.4;
   display: flex;
@@ -412,6 +413,10 @@ const PANEL_CSS = `
 }
 .annotate-panel * {
   box-sizing: border-box;
+}
+@media (prefers-reduced-motion: reduce) {
+  .annotate-panel,
+  .annotate-panel * { transition-duration: 0.001ms !important; }
 }
 .annotate-panel-scroll {
   flex: 1 1 auto;
@@ -426,10 +431,19 @@ const PANEL_CSS = `
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 14px 14px 12px;
-  background: rgba(24, 24, 28, 0.98);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  padding: 14px 16px 12px;
+  background: var(--an-glass);
+  backdrop-filter: blur(12px) saturate(140%);
+  -webkit-backdrop-filter: blur(12px) saturate(140%);
+  border-bottom: 1px solid var(--an-border-subtle);
 }
+.annotate-panel-headleft {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.annotate-panel-headicon { color: var(--an-accent-text); flex: none; }
 .annotate-panel-headtitle {
   font-weight: 700;
   font-size: 14px;
@@ -439,101 +453,112 @@ const PANEL_CSS = `
   border: none;
   margin: 0;
   padding: 0;
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--an-r-md);
   background: transparent;
-  color: #cfcfd6;
-  font: inherit;
-  font-size: 18px;
-  line-height: 1;
+  color: var(--an-text-muted);
   cursor: pointer;
-  transition: background-color 120ms ease;
+  transition: background-color var(--an-dur-hover) var(--an-ease-out), color var(--an-dur-hover) var(--an-ease-out);
 }
 .annotate-panel-close:hover {
-  background: rgba(255, 255, 255, 0.12);
+  background: var(--an-accent-muted);
+  color: var(--an-accent-text);
 }
 .annotate-panel-empty {
-  padding: 40px 16px;
+  padding: 48px 16px;
   text-align: center;
-  color: #8a8a93;
+  color: var(--an-text-muted);
 }
 .annotate-panel-page {
-  padding: 12px 14px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--an-border-subtle);
 }
 .annotate-panel-page.is-current {
-  box-shadow: inset 3px 0 0 #4463f0;
-  background: rgba(68, 99, 240, 0.06);
+  box-shadow: inset 3px 0 0 var(--an-accent);
+  background: var(--an-accent-muted);
 }
 .annotate-panel-pagehead {
   margin-bottom: 8px;
 }
 .annotate-panel-title {
   font-weight: 600;
-  color: #f2f2f5;
+  color: var(--an-text-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .annotate-panel-url {
   font-size: 11px;
-  color: #8a8a93;
+  color: var(--an-text-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .annotate-panel-captured {
-  margin-top: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 6px;
   font-size: 11px;
   font-weight: 600;
-  color: #4ec27a;
+  color: var(--an-success);
 }
 .annotate-panel-uncaptured {
-  margin-top: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 6px;
   font-size: 11px;
-  color: #6b6b73;
+  color: var(--an-text-muted);
 }
 .annotate-panel-resnap {
   appearance: none;
-  margin-top: 8px;
-  padding: 5px 10px;
-  border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(255, 255, 255, 0.06);
-  color: #d5d5db;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 6px 11px;
+  border-radius: var(--an-r-md);
+  border: 1px solid var(--an-border-default);
+  background: var(--an-bg-subtle);
+  color: var(--an-text-secondary);
   font-family: inherit;
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition: background-color var(--an-dur-hover) var(--an-ease-out), color var(--an-dur-hover) var(--an-ease-out);
 }
 .annotate-panel-resnap:hover {
-  background: rgba(68, 99, 240, 0.22);
-  color: #ffffff;
+  background: var(--an-accent-muted);
+  color: var(--an-accent-text);
+  border-color: var(--an-accent);
 }
 .annotate-panel-list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
 }
 .annotate-panel-none {
   font-size: 11px;
-  color: #6b6b73;
+  color: var(--an-text-muted);
   padding: 2px 0;
 }
 .annotate-panel-row {
   position: relative;
   display: flex;
   align-items: flex-start;
-  gap: 6px;
-  padding: 5px 26px 5px 6px;
-  border-radius: 6px;
+  gap: 7px;
+  padding: 6px 28px 6px 7px;
+  border-radius: var(--an-r-md);
   cursor: pointer;
-  transition: background-color 120ms ease;
+  transition: background-color var(--an-dur-hover) var(--an-ease-out);
 }
 .annotate-panel-row:hover {
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--an-bg-subtle);
 }
 .annotate-panel-row.is-dim {
   opacity: 0.55;
@@ -544,60 +569,61 @@ const PANEL_CSS = `
 }
 .annotate-panel-badge {
   flex: none;
-  min-width: 22px;
+  min-width: 24px;
   height: 18px;
-  padding: 0 5px;
-  border-radius: 9px;
+  padding: 0 6px;
+  border-radius: var(--an-r-pill);
   font-weight: 700;
   font-size: 10px;
   line-height: 18px;
   text-align: center;
-  color: #ffffff;
+  color: var(--an-on-accent);
 }
 .annotate-panel-badge[data-accent='element'] {
-  background: #ff3333;
+  background: var(--an-info);
 }
 .annotate-panel-badge[data-accent='note'] {
-  background: #ffaa00;
-  color: #24242a;
+  background: var(--an-gradient);
 }
 .annotate-panel-badge[data-accent='drawing'] {
-  background: rgba(255, 255, 255, 0.22);
+  background: var(--an-bg-subtle);
+  color: var(--an-text-muted);
+  box-shadow: inset 0 0 0 1px var(--an-border-default);
 }
 .annotate-panel-rowtext {
   flex: 1 1 auto;
   min-width: 0;
   font-size: 12px;
-  color: #d5d5db;
+  color: var(--an-text-secondary);
   overflow-wrap: anywhere;
   word-break: break-word;
 }
 .annotate-panel-del {
   position: absolute;
-  top: 4px;
-  right: 4px;
+  top: 5px;
+  right: 5px;
   appearance: none;
   border: none;
   margin: 0;
   padding: 0;
-  width: 18px;
-  height: 18px;
-  border-radius: 6px;
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--an-r-sm);
   background: transparent;
-  color: #9a9aa3;
-  font: inherit;
-  font-size: 14px;
-  line-height: 1;
+  color: var(--an-text-muted);
   cursor: pointer;
   opacity: 0;
-  transition: opacity 120ms ease, background-color 120ms ease;
+  transition: opacity var(--an-dur-hover) var(--an-ease-out), background-color var(--an-dur-hover) var(--an-ease-out), color var(--an-dur-hover) var(--an-ease-out);
 }
 .annotate-panel-row:hover .annotate-panel-del {
   opacity: 1;
 }
 .annotate-panel-del:hover {
-  background: rgba(255, 51, 51, 0.2);
-  color: #ff6b6b;
+  background: var(--an-error-muted);
+  color: var(--an-error);
 }
 .annotate-panel-edit {
   flex: none;
@@ -605,80 +631,96 @@ const PANEL_CSS = `
   border: none;
   margin: 0;
   padding: 0;
-  width: 18px;
-  height: 18px;
-  border-radius: 6px;
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--an-r-sm);
   background: transparent;
-  color: #9a9aa3;
-  font: inherit;
-  font-size: 12px;
-  line-height: 1;
+  color: var(--an-text-muted);
   cursor: pointer;
   opacity: 0;
-  transition: opacity 120ms ease, background-color 120ms ease;
+  transition: opacity var(--an-dur-hover) var(--an-ease-out), background-color var(--an-dur-hover) var(--an-ease-out), color var(--an-dur-hover) var(--an-ease-out);
 }
 .annotate-panel-row:hover .annotate-panel-edit {
   opacity: 1;
 }
 .annotate-panel-edit:hover {
-  background: rgba(255, 255, 255, 0.12);
-  color: #e8e8ec;
+  background: var(--an-accent-muted);
+  color: var(--an-accent-text);
 }
 .annotate-panel-editor {
   flex: 1 0 100%;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  margin-top: 4px;
+  gap: 8px;
+  margin-top: 6px;
 }
 .annotate-panel-textarea {
   appearance: none;
   width: 100%;
-  min-height: 56px;
+  min-height: 58px;
   margin: 0;
-  padding: 6px 8px;
-  border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(0, 0, 0, 0.28);
-  color: #f2f2f5;
+  padding: 8px 10px;
+  border-radius: var(--an-r-md);
+  border: 1px solid var(--an-border-default);
+  background: var(--an-bg-subtle);
+  color: var(--an-text-primary);
   font-family: inherit;
   font-size: 12px;
-  line-height: 1.4;
+  line-height: 1.45;
   resize: vertical;
   outline: none;
+  transition: border-color var(--an-dur-hover) var(--an-ease-out), box-shadow var(--an-dur-hover) var(--an-ease-out);
 }
 .annotate-panel-textarea:focus {
-  border-color: #4463f0;
+  border-color: var(--an-accent);
+  box-shadow: 0 0 0 3px var(--an-accent-muted);
 }
 .annotate-panel-editactions {
   display: flex;
   justify-content: flex-end;
-  gap: 6px;
+  gap: 8px;
 }
 .annotate-panel-editactions button {
   appearance: none;
   margin: 0;
-  padding: 4px 10px;
-  border-radius: 6px;
+  padding: 6px 14px;
+  border-radius: var(--an-r-md);
   border: none;
   font-family: inherit;
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
-  transition: background-color 120ms ease;
+  transition: background var(--an-dur-hover) var(--an-ease-out);
 }
 .annotate-panel-save {
-  background: #4463f0;
-  color: #ffffff;
+  background: var(--an-gradient);
+  color: var(--an-on-accent);
+  box-shadow: 0 2px 8px -2px rgba(91, 95, 199, 0.55);
 }
 .annotate-panel-save:hover {
-  background: #3a56d6;
+  background: var(--an-gradient-hover);
 }
 .annotate-panel-cancel {
   background: transparent;
-  color: #cfcfd6;
+  color: var(--an-text-secondary);
 }
 .annotate-panel-cancel:hover {
-  background: rgba(255, 255, 255, 0.12);
+  background: var(--an-accent-muted);
+  color: var(--an-accent-text);
+}
+/* Visible keyboard focus on every interactive panel control (house accent ring). */
+.annotate-panel-close:focus-visible,
+.annotate-panel-resnap:focus-visible,
+.annotate-panel-del:focus-visible,
+.annotate-panel-edit:focus-visible,
+.annotate-panel-save:focus-visible,
+.annotate-panel-cancel:focus-visible,
+.annotate-panel-prichip:focus-visible,
+.annotate-panel-row:focus-visible {
+  outline: 2px solid var(--an-accent);
+  outline-offset: 2px;
 }
 `

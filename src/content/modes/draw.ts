@@ -1,6 +1,7 @@
 // src/content/modes/draw.ts
 import type { BBox, Drawing, DrawTool } from '../../shared/types'
 import { viewportToDoc } from '../../shared/coords'
+import { DRAW_DEFAULT_COLOR, HIGHLIGHT_FILL, INK } from '../../shared/theme'
 
 // Re-exported for consumers that import the tool union from the draw module.
 export type { DrawTool } from '../../shared/types'
@@ -20,13 +21,12 @@ export interface DrawDeps {
 
 type SelectionListener = (id: string | null, docBbox: BBox | null) => void
 
-const DEFAULT_COLOR = '#ff3333'
+const DEFAULT_COLOR = DRAW_DEFAULT_COLOR
 const LINE_WIDTH = 3
 const ARROWHEAD_LENGTH = 14
 const ARROWHEAD_ANGLE = Math.PI / 6 // ~30° off the shaft
-const HIGHLIGHT_FILL = 'rgba(255,235,59,0.35)'
 const HIT_SLOP = 6
-const SELECTION_COLOR = '#1a73e8'
+const SELECTION_COLOR = INK.selection
 
 /** Tools that record exactly two points [start, end]; pen is the polyline. */
 function isTwoPoint(tool: DrawTool): boolean {
