@@ -8,7 +8,7 @@
 import type { Msg, MsgResponse } from '../shared/types'
 import type { ProjectSummary } from '../shared/api'
 import { icon, type IconName } from '../content/icons'
-import { themeCss, applyDocumentTheme } from '../shared/theme'
+import { themeCss, watchDocumentTheme } from '../shared/theme'
 import { loadTheme } from '../shared/config'
 import {
   stateFromResponse,
@@ -29,8 +29,11 @@ const RESTRICTED_MSG = "Can't annotate this page (browser pages are blocked)."
 const themeStyle = document.createElement('style')
 themeStyle.textContent = themeCss('root')
 document.head.prepend(themeStyle)
-applyDocumentTheme('system')
-void loadTheme().then(applyDocumentTheme)
+let unwatchTheme = watchDocumentTheme('system')
+void loadTheme().then((pref) => {
+  unwatchTheme()
+  unwatchTheme = watchDocumentTheme(pref)
+})
 
 const app = document.getElementById('app') as HTMLElement
 

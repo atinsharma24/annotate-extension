@@ -228,3 +228,18 @@ export function themeCss(scope: 'host' | 'root'): string {
 export function applyDocumentTheme(pref: ThemePref): void {
   document.documentElement.dataset['theme'] = resolveTheme(pref, prefersDark())
 }
+
+/**
+ * Apply the theme to the document root (popup/options) and keep it live: while the
+ * preference is 'system', re-resolve on OS light/dark changes. Returns an unbind
+ * function (a no-op where `matchMedia` is unavailable or the pref is fixed).
+ * Callers re-invoke on preference change, unbinding the previous watcher first.
+ */
+export function watchDocumentTheme(pref: ThemePref): () => void {
+  applyDocumentTheme(pref)
+  if (pref !== 'system' || typeof matchMedia !== 'function') return () => {}
+  const mql = matchMedia('(prefers-color-scheme: dark)')
+  const onChange = (): void => applyDocumentTheme('system')
+  mql.addEventListener?.('change', onChange)
+  return () => mql.removeEventListener?.('change', onChange)
+}
