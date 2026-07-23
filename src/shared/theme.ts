@@ -91,6 +91,16 @@ const BASE: Record<string, string> = {
   'draw-blue': '#3b82f6',
   'draw-green': '#22a565',
   'draw-amber': '#f59e0b',
+  // Accent glow triplet + canonical primary-button shadow. Theme-invariant on
+  // purpose: the indigo glow rides the same #5b5fc7 (91,95,199) in both light and
+  // dark today, so declaring it once (inherited by the dark selector) keeps every
+  // `rgba(var(--an-accent-rgb), α)` and `var(--an-shadow-accent)` pixel-identical
+  // to the literals they replaced.
+  'accent-rgb': '91, 95, 199',
+  'shadow-accent': '0 2px 8px -2px rgba(var(--an-accent-rgb), 0.55)',
+  // Neutral darkening tint (swatch inset ring, note-delete hover) — one black-12
+  // value shared by the few stray inline neutrals.
+  'tint-dark': 'rgba(0, 0, 0, 0.12)',
 }
 
 const LIGHT: Record<string, string> = {

@@ -385,7 +385,7 @@ async function main(): Promise<void> {
       height: `${bbox.h + 8}px`,
       border: '2px solid var(--an-accent)',
       borderRadius: 'var(--an-r-md)',
-      boxShadow: '0 0 0 4px rgba(91, 95, 199, 0.25)',
+      boxShadow: '0 0 0 4px rgba(var(--an-accent-rgb), 0.25)',
       pointerEvents: 'none',
       zIndex: '2147483645',
     })

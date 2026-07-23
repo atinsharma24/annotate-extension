@@ -698,7 +698,7 @@ const PANEL_CSS = `
 .annotate-panel-save {
   background: var(--an-gradient);
   color: var(--an-on-accent);
-  box-shadow: 0 2px 8px -2px rgba(91, 95, 199, 0.55);
+  box-shadow: var(--an-shadow-accent);
 }
 .annotate-panel-save:hover {
   background: var(--an-gradient-hover);

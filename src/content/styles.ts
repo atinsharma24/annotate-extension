@@ -75,7 +75,7 @@ ${themeCss('host')}
   border-radius: var(--an-r-md);
   color: var(--an-on-accent);
   background: var(--an-gradient);
-  box-shadow: 0 2px 6px -1px rgba(91, 95, 199, 0.5);
+  box-shadow: 0 2px 6px -1px rgba(var(--an-accent-rgb), 0.5);
   flex: none;
 }
 .annotate-brand svg { width: 18px; height: 18px; }
@@ -136,7 +136,7 @@ ${themeCss('host')}
   height: 34px;
   border-radius: var(--an-r-md);
   background: var(--an-gradient);
-  box-shadow: 0 2px 8px -1px rgba(91, 95, 199, 0.55);
+  box-shadow: 0 2px 8px -1px rgba(var(--an-accent-rgb), 0.55);
   transform: translateX(0);
   transition: transform var(--an-dur-enter) var(--an-ease-out);
   pointer-events: none;
@@ -214,7 +214,7 @@ ${themeCss('host')}
   padding: 0;
   border-radius: var(--an-r-pill);
   border: 2px solid transparent;
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12);
+  box-shadow: inset 0 0 0 1px var(--an-tint-dark);
 }
 .annotate-toolbar .annotate-swatch:hover {
   background: transparent;
@@ -320,7 +320,7 @@ ${themeCss('host')}
 .annotate-note-save {
   background: var(--an-gradient);
   color: var(--an-on-accent);
-  box-shadow: 0 2px 8px -2px rgba(91, 95, 199, 0.6);
+  box-shadow: 0 2px 8px -2px rgba(var(--an-accent-rgb), 0.6);
 }
 .annotate-note-save:hover { background: var(--an-gradient-hover); }
 .annotate-note-cancel {
@@ -393,7 +393,7 @@ ${themeCss('host')}
     background-color var(--an-dur-hover) var(--an-ease-out);
 }
 .annotate-note:hover .annotate-note-delete { opacity: 0.7; }
-.annotate-note-delete:hover { opacity: 1; background: rgba(0, 0, 0, 0.12); }
+.annotate-note-delete:hover { opacity: 1; background: var(--an-tint-dark); }
 .annotate-note:focus-within .annotate-note-delete,
 .annotate-note-delete:focus-visible { opacity: 1; }
 .annotate-note-delete:focus-visible { outline: 2px solid var(--an-accent); outline-offset: 1px; }
@@ -502,9 +502,9 @@ ${themeCss('host')}
   text-align: center;
 }
 @keyframes annotate-dot-pulse {
-  0% { box-shadow: var(--an-shadow-float), 0 0 0 0 rgba(91, 95, 199, 0.45); }
-  70% { box-shadow: var(--an-shadow-float), 0 0 0 12px rgba(91, 95, 199, 0); }
-  100% { box-shadow: var(--an-shadow-float), 0 0 0 0 rgba(91, 95, 199, 0); }
+  0% { box-shadow: var(--an-shadow-float), 0 0 0 0 rgba(var(--an-accent-rgb), 0.45); }
+  70% { box-shadow: var(--an-shadow-float), 0 0 0 12px rgba(var(--an-accent-rgb), 0); }
+  100% { box-shadow: var(--an-shadow-float), 0 0 0 0 rgba(var(--an-accent-rgb), 0); }
 }
 .annotate-dot::after { top: auto; bottom: calc(100% + 9px); }
 
@@ -696,7 +696,7 @@ ${themeCss('host')}
 .annotate-confirm-yes {
   background: var(--an-gradient);
   color: var(--an-on-accent);
-  box-shadow: 0 2px 8px -2px rgba(91, 95, 199, 0.6);
+  box-shadow: 0 2px 8px -2px rgba(var(--an-accent-rgb), 0.6);
 }
 .annotate-confirm-yes:hover { background: var(--an-gradient-hover); }
 .annotate-confirm-cancel { background: var(--an-accent-muted); color: var(--an-accent-text); }
