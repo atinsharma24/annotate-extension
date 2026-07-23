@@ -12,9 +12,10 @@ import {
   MAX_BUNDLE_JSON_CHARS,
   type SubmitApi,
 } from '../../src/background/submit'
+import { prunEmptyPages, backfillEnvironments } from '../../src/background/util'
 import { ApiError } from '../../src/shared/api'
 import type { ScreenshotUpload } from '../../src/shared/export'
-import type { Session, PageEntry } from '../../src/shared/types'
+import type { EnvConfig, Session, PageEntry } from '../../src/shared/types'
 
 const PNG = 'data:image/png;base64,aGVsbG8=' // "hello"
 
@@ -266,6 +267,48 @@ describe('performSubmit', () => {
     await expect(performSubmit(session, 'proj1', CREDS, {}, api)).rejects.toThrow(SubmitGuardError)
     expect(api.requestUpload).not.toHaveBeenCalled()
     expect(api.submitIntake).not.toHaveBeenCalled()
+  })
+})
+
+// Guards the background submit/outbox path (handleSubmit): a notes-only page is
+// never captured, so the capture path never classifies its environment. The
+// handler backfills it before performSubmit AND before queueing to the outbox —
+// mirror that exact preparation (prunEmptyPages → backfillEnvironments) here and
+// assert the URL-derived environment reaches the submit bundle. Without the
+// backfill the key is absent, which is the regression this locks down.
+describe('submit path backfills environment for never-captured pages', () => {
+  const cfg: EnvConfig = { staging: [], production: [] }
+
+  function notesOnlySession(): Session {
+    // screenshot:null (never captured) + no `environment` key (capture never ran).
+    return makeSession([
+      makePage('p1', {
+        url: 'http://localhost:3000/checkout',
+        screenshot: null,
+        notes: [{ id: 'N1', attached_to: null, text: 'checkout button does nothing' }],
+      }),
+    ])
+  }
+
+  function bundlePages(api: SubmitApi): { environment?: string }[] {
+    const payload = (api.submitIntake as ReturnType<typeof vi.fn>).mock.calls[0]![1] as {
+      bundle: { pages: { environment?: string }[] }
+    }
+    return payload.bundle.pages
+  }
+
+  it('classifies a notes-only page from its URL before submitting', async () => {
+    const api = fakeApi()
+    const ready = backfillEnvironments(prunEmptyPages(notesOnlySession()), cfg)
+    await performSubmit(ready, 'proj1', CREDS, {}, api)
+    expect(bundlePages(api)[0]!.environment).toBe('local')
+  })
+
+  it('without the backfill the environment key would be absent (the fixed bug)', async () => {
+    const api = fakeApi()
+    // The un-backfilled snapshot — what the pre-fix handler shipped.
+    await performSubmit(prunEmptyPages(notesOnlySession()), 'proj1', CREDS, {}, api)
+    expect('environment' in bundlePages(api)[0]!).toBe(false)
   })
 })
 

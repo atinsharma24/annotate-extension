@@ -551,10 +551,17 @@ async function handleSubmit(tabId: number | undefined, projectId: string): Promi
   session.status = 'publishing'
   await saveSession(session)
 
+  // Backfill environment for pages the capture path never classified (notes-only,
+  // never-captured pages export with annotations but no screenshot). Mirrors
+  // handlePublish: the environment is URL-derivable even without a capture. Both
+  // the live submit and any queued retry then carry it — the outbox owns this
+  // backfilled snapshot, so retryOutbox replays it unchanged.
+  const ready = backfillEnvironments(pruned, await loadEnvConfig())
+
   const creds = { apiBaseUrl: config.apiBaseUrl, apiKey: config.apiKey }
   const uploaded: Record<string, ScreenshotUpload> = {}
   try {
-    const result = await performSubmit(pruned, projectId, creds, uploaded)
+    const result = await performSubmit(ready, projectId, creds, uploaded)
     await finishSession(tabId)
     return {
       status: 'submitted',
@@ -565,7 +572,7 @@ async function handleSubmit(tabId: number | undefined, projectId: string): Promi
     if (err instanceof ApiError && err.retryable) {
       const job = markFailure(
         {
-          sessionSnapshot: pruned,
+          sessionSnapshot: ready,
           projectId,
           uploaded,
           attempts: 0,
