@@ -19,8 +19,16 @@ export interface StatusData {
   pageCount?: number
   annotationCounts?: { elements: number; drawings: number; notes: number }
   configured?: boolean
-  projectName?: string
   outbox?: OutboxInfo
+}
+
+/**
+ * Enable gate for the popup's "Send to Orbiter" button: a submission requires an
+ * EXPLICIT per-send project pick, so Send stays disabled until a non-placeholder
+ * project id is selected. The placeholder option carries an empty value.
+ */
+export function canSubmit(selectedProjectId: string | null | undefined): boolean {
+  return typeof selectedProjectId === 'string' && selectedProjectId.length > 0
 }
 
 /** Mirror of the background's SubmitOutcome. */
@@ -68,7 +76,10 @@ export function stateFromResponse(res: MsgResponse): PopupState {
 export function describeOutbox(outbox: OutboxInfo | undefined, now: number): string | null {
   if (!outbox?.present) return null
   if (outbox.state === 'dead') {
-    return 'A report failed to submit — download it as a zip below.'
+    // Surface the stored reason so the user learns WHY (bad key vs no access vs
+    // too large) and can pick the right recovery below.
+    const why = outbox.lastError ? ` (${outbox.lastError})` : ''
+    return `A report failed to submit${why} — change project, or download it as a zip below.`
   }
   if (typeof outbox.nextAt === 'number') {
     if (outbox.nextAt <= now) return '1 report queued — retrying now'
@@ -92,6 +103,7 @@ const API_ERROR_KINDS = new Set([
   'auth',
   'forbidden',
   'validation',
+  'too-large',
   'conflict',
   'rate-limited',
   'server',
@@ -100,7 +112,9 @@ const API_ERROR_KINDS = new Set([
 
 /**
  * Human copy for a failed SUBMIT. The background encodes ApiErrors as
- * "kind:message"; anything else passes through unchanged.
+ * "kind:message"; anything else passes through unchanged. Only non-retryable
+ * kinds reach here — retryable failures (network/server/429) queue silently — so
+ * every case is actionable and points at a recovery the popup already offers.
  */
 export function describeSubmitError(error: string): string {
   const idx = error.indexOf(':')
@@ -111,9 +125,18 @@ export function describeSubmitError(error: string): string {
     case 'auth':
       return 'API key rejected — open Options and check it.'
     case 'forbidden':
-      return 'No access to the configured project — open Options and re-pick it.'
-    case 'network':
-      return "Couldn't reach Orbiter — check your connection."
+      // Drives the inline re-pick: the picker is still mounted below.
+      return "You've lost access to that project — pick another below."
+    case 'too-large':
+      return 'This report is too large for Orbiter — export it as a zip instead.'
+    case 'conflict':
+      return 'Already submitted.'
+    case 'validation': {
+      // The real field/size reason is plumbed through api.ts's foldDetails.
+      const base =
+        'Orbiter rejected this report — it may be too large or malformed. Export it as a zip instead.'
+      return message ? `${base} (${message})` : base
+    }
     default:
       return message
   }

@@ -22,6 +22,12 @@ const KEY = 'outbox'
 export const OUTBOX_ALARM = 'annotate-outbox-retry'
 export const BACKOFF_MINUTES = [1, 5, 15, 60, 360, 1440] as const
 export const MAX_ATTEMPTS = BACKOFF_MINUTES.length
+// A periodic heartbeat drives retries instead of a one-shot alarm: Chrome
+// re-schedules a periodic alarm on every fire and it survives SW eviction, so a
+// retry killed mid-flight is re-driven by the next heartbeat with no dependency
+// on an external wake or on a non-atomic save→create ordering. 1 min is Chrome's
+// packed-production floor (0.5 in dev) and gives ~1-min worst-case recovery.
+export const OUTBOX_HEARTBEAT_MINUTES = 1
 
 export async function loadOutbox(): Promise<OutboxJob | null> {
   const { [KEY]: job } = await chrome.storage.local.get(KEY)
@@ -63,6 +69,16 @@ export function reconcileAlarmWhen(job: OutboxJob | null, now: number): number |
 /** True when this job is the same report as `other` (session id is the identity). */
 export function isSameJob(job: OutboxJob, other: OutboxJob | null): boolean {
   return other !== null && other.sessionSnapshot.id === job.sessionSnapshot.id
+}
+
+/**
+ * Whether a heartbeat fire should actually POST this job now: only a queued job
+ * whose backoff `nextAt` has arrived (or was never set). Preserves the exact
+ * [1,5,15,60,360,1440]-minute backoff and the server rate limit — a too-early
+ * heartbeat just returns and the next one re-checks. Dead/absent → never.
+ */
+export function isDue(job: OutboxJob | null, now: number): boolean {
+  return job?.state === 'queued' && (job.nextAt === null || job.nextAt <= now)
 }
 
 /**

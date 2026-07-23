@@ -29,8 +29,6 @@ const apiKeyInput = document.getElementById('api-key') as HTMLInputElement
 const testBtn = document.getElementById('test') as HTMLButtonElement
 const statusLine = document.getElementById('status') as HTMLParagraphElement
 const connState = document.getElementById('conn-state') as HTMLElement
-const projectRow = document.getElementById('project-row') as HTMLLabelElement
-const projectSelect = document.getElementById('project') as HTMLSelectElement
 const saveBtn = document.getElementById('save') as HTMLButtonElement
 const clearBtn = document.getElementById('clear') as HTMLButtonElement
 const envStagingInput = document.getElementById('env-staging') as HTMLInputElement
@@ -39,6 +37,9 @@ const envSaveBtn = document.getElementById('env-save') as HTMLButtonElement
 const envStatus = document.getElementById('env-status') as HTMLParagraphElement
 const themeSeg = document.getElementById('theme-seg') as HTMLElement
 
+// Kept only to gate Save on a successful test (≥1 project) and to invalidate on
+// credential edits — the destination project is chosen per-send in the popup,
+// not stored here.
 let projects: ProjectSummary[] = []
 
 // --- Icon decoration ---------------------------------------------------------
@@ -75,22 +76,18 @@ function setStatus(text: string, kind: 'ok' | 'error' | 'plain' = 'plain'): void
   statusLine.className = `msg${kind === 'ok' ? ' msg-ok' : kind === 'error' ? ' msg-error' : ''}`
 }
 
-function showProjects(list: ProjectSummary[], selectedId?: string): void {
+/**
+ * Record the fetched projects. It is NOT a picker anymore — the destination is
+ * chosen per-send in the popup — but Save stays gated on a successful test that
+ * returned ≥1 project (a valid key with somewhere to file into). The read-only
+ * "N projects available" confirmation lives in the status line (describeConnected).
+ */
+function showProjects(list: ProjectSummary[]): void {
   projects = list
-  projectSelect.replaceChildren(
-    ...list.map((p) => {
-      const option = document.createElement('option')
-      option.value = p.id
-      option.textContent = p.name
-      option.selected = p.id === selectedId
-      return option
-    }),
-  )
-  projectRow.classList.toggle('hidden', list.length === 0)
   saveBtn.disabled = list.length === 0
 }
 
-async function testConnection(selectedId?: string): Promise<void> {
+async function testConnection(): Promise<void> {
   const inputs = { apiBaseUrl: baseUrlInput.value, apiKey: apiKeyInput.value }
   const problem = validateInputs(inputs)
   if (problem) {
@@ -108,7 +105,7 @@ async function testConnection(selectedId?: string): Promise<void> {
     })
     setStatus(describeConnected(list), list.length ? 'ok' : 'error')
     setConnState(list.length ? 'connected' : 'error')
-    showProjects(list, selectedId)
+    showProjects(list)
   } catch (err) {
     setStatus(describeConnectionError(err), 'error')
     setConnState('error')
@@ -119,19 +116,13 @@ async function testConnection(selectedId?: string): Promise<void> {
 }
 
 async function save(): Promise<void> {
-  const projectId = projectSelect.value
-  const project = projects.find((p) => p.id === projectId)
-  if (!project) {
-    setStatus('Pick a project first.', 'error')
-    return
-  }
+  // Persist credentials only. The destination project is picked per-send in the
+  // popup, so there is no "pick a project first" gate here.
   await saveConfig({
     apiBaseUrl: baseUrlInput.value,
     apiKey: apiKeyInput.value.trim(),
-    projectId: project.id,
-    projectName: project.name,
   })
-  setStatus(`Saved — feedback will file into “${project.name}”.`, 'ok')
+  setStatus("Saved — you'll pick a destination project when you send from the popup.", 'ok')
   setConnState('connected')
 }
 
@@ -198,10 +189,11 @@ async function init(): Promise<void> {
   if (!config) return
   baseUrlInput.value = config.apiBaseUrl
   apiKeyInput.value = config.apiKey
-  setStatus(`Currently filing into “${config.projectName || config.projectId}”. Test the connection to change it.`)
+  setStatus('Connected. Test the connection to refresh the available projects.')
   setConnState('connected')
-  // Re-validate silently so the project picker comes back populated.
-  void testConnection(config.projectId)
+  // Re-validate silently so the "N projects available" confirmation + Save gate
+  // reflect the current key.
+  void testConnection()
 }
 
 // Editing the URL or key invalidates a project list fetched under the old

@@ -69,10 +69,12 @@ export type Msg =
   | { kind: 'CAPTURE_PAGE'; pageId: string }
   | { kind: 'START_SESSION' }
   | { kind: 'PUBLISH' }
-  | { kind: 'SUBMIT' }            // popup → background: submit session to Orbiter
+  | { kind: 'SUBMIT'; projectId: string } // popup → background: submit session to the picked project
+  | { kind: 'FETCH_PROJECTS' }    // popup → background: list projects this key can file into (ProjectSummary[])
   | { kind: 'OUTBOX_STATUS' }     // popup → background: queued-report state
   | { kind: 'OUTBOX_DISMISS' }    // popup → background: drop the queued report
   | { kind: 'OUTBOX_EXPORT_ZIP' } // popup → background: download queued report as zip
+  | { kind: 'OUTBOX_RETRY'; projectId?: string } // popup → background: retry the queued report (optionally re-targeted)
   | { kind: 'DISCARD' }
   | { kind: 'SESSION_STATUS' }
   | { kind: 'HIDE_CHROME' }

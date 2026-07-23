@@ -94,6 +94,30 @@
         background: var(--an-border-subtle);
       }
 
+      /* --- Per-send project picker (mirrors the options page input/select) --- */
+      .an-project {
+        appearance: none;
+        width: 100%;
+        padding: 9px 11px;
+        border: 1px solid var(--an-border-default);
+        border-radius: var(--an-r-md);
+        background: var(--an-bg-subtle);
+        color: var(--an-text-primary);
+        font-family: inherit;
+        font-size: 13px;
+        transition: border-color var(--an-dur-hover) var(--an-ease-out),
+          box-shadow var(--an-dur-hover) var(--an-ease-out);
+      }
+      .an-project:focus {
+        border-color: var(--an-accent);
+        box-shadow: 0 0 0 3px var(--an-accent-muted);
+        outline: none;
+      }
+      .an-project:disabled {
+        opacity: 0.6;
+        cursor: default;
+      }
+
       /* --- Buttons --- */
       button {
         appearance: none;
@@ -228,6 +252,16 @@
       .an-alert-actions button {
         width: auto;
         flex: 1;
+        padding: 7px 10px;
+        font-size: 12px;
+      }
+      /* Change-project & retry row inside the outbox alert. */
+      .an-alert-change {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .an-alert-change button {
         padding: 7px 10px;
         font-size: 12px;
       }

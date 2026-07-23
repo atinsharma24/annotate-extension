@@ -4,9 +4,12 @@ import {
   uploadScreenshots,
   performSubmit,
   guardSession,
+  assertValidProjectId,
   prepareScreenshot,
   SubmitGuardError,
   MAX_PAGES,
+  MAX_BUNDLE_BYTES,
+  MAX_BUNDLE_JSON_CHARS,
   type SubmitApi,
 } from '../../src/background/submit'
 import { ApiError } from '../../src/shared/api'
@@ -205,6 +208,41 @@ describe('performSubmit', () => {
     expect(api.requestUpload).not.toHaveBeenCalled()
     expect(api.putScreenshot).not.toHaveBeenCalled()
     expect(api.submitIntake).not.toHaveBeenCalled()
+  })
+
+  it('rejects a multibyte bundle under the char cap but over the BYTE cap (real Vercel boundary)', async () => {
+    const api = fakeApi()
+    // ~1.4M '€' chars ≈ 4.2M UTF-8 bytes: comfortably under MAX_BUNDLE_JSON_CHARS
+    // (a UTF-16 char count) yet over MAX_BUNDLE_BYTES (the actual wire boundary),
+    // so the old char guard would have shipped it into a silent 413.
+    const multibyteNote = '€'.repeat(1_400_000)
+    const session = makeSession([
+      makePage('p1', { notes: [{ id: 'N1', attached_to: null, text: multibyteNote }] }),
+    ])
+    expect(JSON.stringify(session).length).toBeLessThan(MAX_BUNDLE_JSON_CHARS)
+    expect(new TextEncoder().encode(JSON.stringify(session)).length).toBeGreaterThan(MAX_BUNDLE_BYTES)
+    await expect(performSubmit(session, 'proj1', CREDS, {}, api)).rejects.toThrow(SubmitGuardError)
+    expect(api.requestUpload).not.toHaveBeenCalled()
+    expect(api.submitIntake).not.toHaveBeenCalled()
+  })
+})
+
+describe('assertValidProjectId', () => {
+  it('accepts a 24-hex ObjectId (the popup picker supplies these)', () => {
+    expect(() => assertValidProjectId('a1b2c3d4e5f6a1b2c3d4e5f6')).not.toThrow()
+    expect(() => assertValidProjectId('A1B2C3D4E5F6A1B2C3D4E5F6')).not.toThrow()
+  })
+
+  it('rejects a missing/malformed id with a non-retryable guard error', () => {
+    for (const bad of [
+      '', // no explicit pick
+      'proj1', // too short
+      'a1b2c3d4e5f6a1b2c3d4e5f', // 23 chars
+      'a1b2c3d4e5f6a1b2c3d4e5f6a', // 25 chars
+      'g1b2c3d4e5f6a1b2c3d4e5f6', // non-hex
+    ]) {
+      expect(() => assertValidProjectId(bad)).toThrow(SubmitGuardError)
+    }
   })
 })
 

@@ -6,6 +6,7 @@
 // (see index.html + the injected themeCss('root') block) so it reads as a
 // sibling of the on-page overlay.
 import type { Msg, MsgResponse } from '../shared/types'
+import type { ProjectSummary } from '../shared/api'
 import { icon, type IconName } from '../content/icons'
 import { themeCss, applyDocumentTheme } from '../shared/theme'
 import { loadTheme } from '../shared/config'
@@ -14,6 +15,7 @@ import {
   describeOutbox,
   describeSubmitSuccess,
   describeSubmitError,
+  canSubmit,
   type StatusData,
   type SubmitOutcomeData,
 } from './render'
@@ -124,6 +126,61 @@ async function startSession(button: HTMLButtonElement): Promise<void> {
   else showMessage(res.error || 'Could not start annotating.')
 }
 
+// --- Per-send project picker --------------------------------------------------
+// A submission requires an EXPLICIT project pick — there is no silent default.
+// The <select> is token-styled (.an-project in index.html) to match the options
+// page. It fetches the projects this key can file into on mount; `onPick` fires
+// with the chosen id ('' for the placeholder / loading / empty / error states)
+// so the caller can gate its Send button.
+
+interface ProjectPicker {
+  select: HTMLSelectElement
+  /** Re-fetch the list (e.g. after a 403 — access may have changed). */
+  refresh: () => void
+}
+
+function placeholderOption(text: string): HTMLOptionElement {
+  const o = el('option', { value: '', textContent: text, disabled: true })
+  o.selected = true
+  return o
+}
+
+function populateProjectSelect(select: HTMLSelectElement, onPick: (projectId: string) => void): void {
+  select.replaceChildren(placeholderOption('Loading projects…'))
+  select.disabled = true
+  onPick('')
+  void send({ kind: 'FETCH_PROJECTS' }).then((res) => {
+    if (!res.ok) {
+      select.replaceChildren(placeholderOption("Couldn't load projects — export as zip"))
+      select.disabled = true
+      onPick('')
+      return
+    }
+    const projects = (res.data ?? []) as ProjectSummary[]
+    if (projects.length === 0) {
+      select.replaceChildren(placeholderOption('No projects available — export as zip'))
+      select.disabled = true
+      onPick('')
+      return
+    }
+    select.replaceChildren(
+      placeholderOption('Select a project…'),
+      ...projects.map((p) => el('option', { value: p.id, textContent: p.name })),
+    )
+    select.disabled = false
+    onPick('') // still no explicit pick — Send stays disabled until the user chooses
+  })
+}
+
+function buildProjectPicker(onPick: (projectId: string) => void): ProjectPicker {
+  const select = el('select', { className: 'an-project' })
+  select.setAttribute('aria-label', 'Destination project')
+  select.addEventListener('change', () => onPick(select.value))
+  const refresh = (): void => populateProjectSelect(select, onPick)
+  refresh()
+  return { select, refresh }
+}
+
 // --- Queued/dead Orbiter report alert -----------------------------------------
 
 function buildOutboxSection(data: StatusData | undefined): HTMLElement | null {
@@ -155,7 +212,24 @@ function buildOutboxSection(data: StatusData | undefined): HTMLElement | null {
     void send({ kind: 'OUTBOX_DISMISS' }).then(() => void init())
   })
   const acts = el('div', { className: 'an-alert-actions' }, [download, dismiss])
-  alert.append(head, acts)
+
+  // Change project & retry: recover a stuck report into a DIFFERENT project (the
+  // outbox equivalent of an inbox reassignment) — the common fix when the death
+  // was a lost-access 403. Requires an explicit pick, same as a fresh send.
+  const change = iconBtn('btn-ghost', 'send', 'Change project & retry')
+  change.disabled = true
+  let changeId = ''
+  const picker = buildProjectPicker((pid) => {
+    changeId = pid
+    change.disabled = !canSubmit(pid)
+  })
+  change.addEventListener('click', () => {
+    change.disabled = true
+    void send({ kind: 'OUTBOX_RETRY', projectId: changeId }).then(() => void init())
+  })
+  const changeRow = el('div', { className: 'an-alert-change' }, [picker.select, change])
+
+  alert.append(head, acts, changeRow)
   return alert
 }
 
@@ -209,18 +283,25 @@ function renderActive(data: StatusData): void {
 
   if (data.configured) {
     // Connected: Orbiter submit is the primary exit; zip export demoted.
-    const submitLabel = data.projectName
-      ? `Send to Orbiter · ${data.projectName}`
-      : 'Send to Orbiter'
-    const submit = iconBtn('btn-primary', 'send', submitLabel)
-    // A queued/failed report owns the single outbox slot; a new submit would be
-    // refused until it's resolved. Disable rather than let the click error out —
-    // the recovery controls are in the outbox alert below.
+    const submit = iconBtn('btn-primary', 'send', 'Send to Orbiter')
     if (data.outbox?.present) {
+      // A queued/failed report owns the single outbox slot; a new submit would
+      // be refused until it's resolved. Disable rather than let the click error
+      // out — the recovery controls (incl. change-project) are in the outbox
+      // alert below, so no picker is needed here.
       submit.disabled = true
       submit.title = 'Resolve the pending report below before submitting a new one.'
     } else {
-      submit.addEventListener('click', () => void doSubmit(submit, submitLabel))
+      // Per-send picker between the stat row and the actions. Send stays disabled
+      // until the user makes an EXPLICIT pick — there is no silent default.
+      submit.disabled = true
+      let projectId = ''
+      const picker = buildProjectPicker((pid) => {
+        projectId = pid
+        submit.disabled = !canSubmit(pid)
+      })
+      app.append(picker.select)
+      submit.addEventListener('click', () => void doSubmit(submit, () => projectId, picker.refresh))
     }
     const exportBtn = iconBtn('btn-ghost', 'download', 'Export zip')
     exportBtn.addEventListener('click', () => void doExport(exportBtn))
@@ -250,18 +331,36 @@ async function doExport(button: HTMLButtonElement): Promise<void> {
   showMessage(res.error || 'Export failed.')
 }
 
-async function doSubmit(button: HTMLButtonElement, idleLabel: string): Promise<void> {
+async function doSubmit(
+  button: HTMLButtonElement,
+  getProjectId: () => string,
+  refreshPicker: () => void,
+): Promise<void> {
+  const projectId = getProjectId()
+  if (!canSubmit(projectId)) return // guarded by the disabled button, belt-and-braces
   button.disabled = true
   setLabel(button, 'Submitting…')
-  const res = await send({ kind: 'SUBMIT' })
+  const res = await send({ kind: 'SUBMIT', projectId })
   if (res.ok) {
     markSuccess(button, describeSubmitSuccess((res.data ?? { status: 'submitted' }) as SubmitOutcomeData))
     setTimeout(() => window.close(), 1800)
     return
   }
-  button.disabled = false
-  setLabel(button, idleLabel)
-  showMessage(describeSubmitError(res.error || 'Submit failed.'))
+  setLabel(button, 'Send to Orbiter')
+  const err = res.error || 'Submit failed.'
+  showMessage(describeSubmitError(err))
+  if (err.startsWith('forbidden:')) {
+    // Access changed in the list→submit race: reload the picker inline and force
+    // a fresh pick (Send re-enables via the picker's change handler) — no Options
+    // round-trip, session intact.
+    button.disabled = true
+    refreshPicker()
+  } else {
+    // Same-project retry is futile for the other non-retryable kinds (too-large /
+    // validation / conflict) — leave Send enabled but point at Export zip via the
+    // surfaced message.
+    button.disabled = false
+  }
 }
 
 /** Discard control with an inline "Really discard? Yes / No" confirm swap. */

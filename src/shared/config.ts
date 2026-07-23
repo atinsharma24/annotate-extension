@@ -7,8 +7,6 @@ import type { ThemePref } from './theme'
 export interface OrbiterConfig {
   apiBaseUrl: string
   apiKey: string
-  projectId: string
-  projectName: string
 }
 
 const KEY = 'config'
@@ -21,28 +19,26 @@ export function normalizeBaseUrl(url: string): string {
 }
 
 /**
- * Load the saved config, or null when absent or structurally unusable (any of
- * the three required fields missing/empty). Null means "not connected" — the
- * popup falls back to the zip-download flow.
+ * Load the saved config, or null when absent or structurally unusable (either
+ * required credential field missing/empty). Null means "not connected" — the
+ * popup falls back to the zip-download flow. The destination project is no
+ * longer part of config — it is picked per-send in the popup — so a legacy
+ * config that still carries `projectId`/`projectName` loads fine (extra keys
+ * are ignored): a no-op migration.
  */
 export async function loadConfig(): Promise<OrbiterConfig | null> {
   const { [KEY]: raw } = await chrome.storage.local.get(KEY)
   if (typeof raw !== 'object' || raw === null) return null
   const c = raw as Record<string, unknown>
-  if (typeof c.apiBaseUrl !== 'string' || typeof c.apiKey !== 'string' || typeof c.projectId !== 'string') return null
+  if (typeof c.apiBaseUrl !== 'string' || typeof c.apiKey !== 'string') return null
   const apiBaseUrl = normalizeBaseUrl(c.apiBaseUrl)
-  if (!apiBaseUrl || !c.apiKey || !c.projectId) return null
-  return {
-    apiBaseUrl,
-    apiKey: c.apiKey,
-    projectId: c.projectId,
-    projectName: typeof c.projectName === 'string' ? c.projectName : '',
-  }
+  if (!apiBaseUrl || !c.apiKey) return null
+  return { apiBaseUrl, apiKey: c.apiKey }
 }
 
 export async function saveConfig(config: OrbiterConfig): Promise<void> {
   await chrome.storage.local.set({
-    [KEY]: { ...config, apiBaseUrl: normalizeBaseUrl(config.apiBaseUrl) },
+    [KEY]: { apiBaseUrl: normalizeBaseUrl(config.apiBaseUrl), apiKey: config.apiKey },
   })
 }
 

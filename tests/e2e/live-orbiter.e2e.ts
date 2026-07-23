@@ -103,11 +103,16 @@ test('LIVE: a real annotation session becomes an Orbiter bug ticket', async () =
 
     const popup = await ctx.newPage()
     await popup.goto(`chrome-extension://${extensionId}/src/popup/index.html`)
+    // Per-send picker: choose the destination project (fetched live from the
+    // key's accessible projects), which enables Send.
+    const picker = popup.locator('select.an-project')
+    await expect(picker).toBeEnabled({ timeout: 30_000 })
+    await picker.selectOption(LIVE_PROJECT!)
     const submitBtn = popup.getByRole('button', { name: /Send to Orbiter/ })
-    await expect(submitBtn).toBeVisible()
+    await expect(submitBtn).toBeEnabled()
     await submitBtn.click()
     // Real server: dev-mode compile + Mongo writes can take a moment.
-    await expect(popup.getByRole('button', { name: /Submitted ✓ — bug #/ })).toBeVisible({
+    await expect(popup.getByRole('button', { name: /Submitted — bug #/ })).toBeVisible({
       timeout: 60_000,
     })
 
