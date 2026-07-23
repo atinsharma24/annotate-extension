@@ -85,20 +85,20 @@ describe('UndoStack', () => {
 
 describe('undoFlashLabel', () => {
   it('plain note / drawing / element', () => {
-    expect(undoFlashLabel({ entry: { kind: 'note', id: 'N3' }, cascadeNoteIds: [] })).toBe('Undid N3 ✓')
-    expect(undoFlashLabel({ entry: { kind: 'drawing', id: 'D2' }, cascadeNoteIds: [] })).toBe('Undid D2 ✓')
-    expect(undoFlashLabel({ entry: { kind: 'element', id: 'E1' }, cascadeNoteIds: [] })).toBe('Undid E1 ✓')
+    expect(undoFlashLabel({ entry: { kind: 'note', id: 'N3' }, cascadeNoteIds: [] })).toBe('Undid N3')
+    expect(undoFlashLabel({ entry: { kind: 'drawing', id: 'D2' }, cascadeNoteIds: [] })).toBe('Undid D2')
+    expect(undoFlashLabel({ entry: { kind: 'element', id: 'E1' }, cascadeNoteIds: [] })).toBe('Undid E1')
   })
 
   it('element + single note cascade', () => {
     expect(undoFlashLabel({ entry: { kind: 'element', id: 'E3' }, cascadeNoteIds: ['N4'] })).toBe(
-      'Undid E3 + note ✓',
+      'Undid E3 + note',
     )
   })
 
   it('element + multiple note cascade', () => {
     expect(
       undoFlashLabel({ entry: { kind: 'element', id: 'E3' }, cascadeNoteIds: ['N4', 'N5'] }),
-    ).toBe('Undid E3 + 2 notes ✓')
+    ).toBe('Undid E3 + 2 notes')
   })
 })

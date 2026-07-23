@@ -47,8 +47,37 @@ describe('session store', () => {
     expect(backup).toBeUndefined()
   })
 
+  it('stores the environment passed at creation and defaults it to null', async () => {
+    const env = {
+      user_agent: 'UA', platform: 'MacIntel', language: 'en-US',
+      screen: { width: 1512, height: 982 }, dpr: 2,
+      extension_version: '0.2.0', captured_at: '2026-07-16T00:00:00.000Z',
+    }
+    await createSession(env)
+    expect((await loadSession())?.environment).toEqual(env)
+    await discardSession()
+    await createSession()
+    expect((await loadSession())?.environment).toBeNull()
+  })
+
+  it('normalizes a stored pre-1.3 session to the current shape on load', async () => {
+    // A live session persisted by v1.2: no environment, no scroll/document_size.
+    const legacy = {
+      id: 'legacy', created_at: '2026-07-01T00:00:00.000Z', status: 'active',
+      pages: [{ page_id: 'p1-abcd', url: 'https://a.com/', title: 'A',
+        captured_at: null, viewport: null, screenshot: null,
+        elements: [], drawings: [], notes: [] }],
+    }
+    await chrome.storage.local.set({ session: legacy })
+    const loaded = await loadSession()
+    expect(loaded).not.toBeNull() // the 1.2 shape still passes the corruption guard
+    expect(loaded!.environment).toBeNull()
+    expect(loaded!.pages[0]!.scroll).toBeNull()
+    expect(loaded!.pages[0]!.document_size).toBeNull()
+  })
+
   it('createPageEntry always appends a fresh entry with an opaque unique id', () => {
-    const s = { id: 'x', created_at: '', status: 'active' as const, pages: [] }
+    const s = { id: 'x', created_at: '', status: 'active' as const, environment: null, pages: [] }
     const p1 = createPageEntry(s, 'https://a.com/', 'A')
     // Opaque id (NOT the pretty page-NN sequence): `p<base36>-<4 base36 chars>`.
     expect(p1.page_id).toMatch(/^p[0-9a-z]+-[0-9a-z]{4}$/)
@@ -64,7 +93,7 @@ describe('session store', () => {
   })
 
   it('nextId numbers per kind across all pages', () => {
-    const s = { id: 'x', created_at: '', status: 'active' as const, pages: [] }
+    const s = { id: 'x', created_at: '', status: 'active' as const, environment: null, pages: [] }
     const p1 = createPageEntry(s, 'https://a.com/', 'A')
     p1.elements.push({ id: nextId(s, 'E') } as never)
     createPageEntry(s, 'https://a.com/b', 'B')
@@ -73,7 +102,7 @@ describe('session store', () => {
   })
 
   it('nextId never collides after removals', () => {
-    const s = { id: 'x', created_at: '', status: 'active' as const, pages: [] }
+    const s = { id: 'x', created_at: '', status: 'active' as const, environment: null, pages: [] }
     const p = createPageEntry(s, 'https://a.com/', 'A')
     p.elements.push({ id: 'E1' } as never, { id: 'E2' } as never)
     p.elements.splice(0, 1) // unpin E1; E2 remains

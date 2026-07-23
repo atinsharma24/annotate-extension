@@ -224,8 +224,9 @@ describe('TextController', () => {
     const chip = box.querySelector('.annotate-note-priority-badge') as HTMLElement
     expect(chip).not.toBeNull()
     expect(chip.textContent).toBe('P1')
-    // Border tints to the P1 color (#e5484d).
-    expect(box.style.borderColor).toBe('#e5484d')
+    // Border tints to the P1 color — now Orbiter's orange P1 (#d97a0b); red is
+    // reserved for critical/escalated (DESIGN_OVERHAUL_PLAN.md §1).
+    expect(box.style.borderColor).toBe('#d97a0b')
   })
 
   it('opens the editor beside an element-attached note bbox (document coords)', () => {

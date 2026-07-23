@@ -137,6 +137,8 @@ describe('PageSession (URL-keyed continuity)', () => {
     stored.pages[0]!.screenshot = 'data:image/png;base64,xxx'
     stored.pages[0]!.captured_at = '2026-07-13T15:00:00Z'
     stored.pages[0]!.viewport = { width: 100, height: 100, dpr: 1 }
+    stored.pages[0]!.scroll = { x: 0, y: 640 }
+    stored.pages[0]!.document_size = { width: 1440, height: 4200 }
     await saveSession(stored)
     // content mutates and flushes again — must NOT clobber
     ps.addNote(note('N2', 'more'))
@@ -144,6 +146,8 @@ describe('PageSession (URL-keyed continuity)', () => {
     const after = (await loadSession())!
     expect(after.pages[0]!.screenshot).toBe('data:image/png;base64,xxx')
     expect(after.pages[0]!.captured_at).toBe('2026-07-13T15:00:00Z')
+    expect(after.pages[0]!.scroll).toEqual({ x: 0, y: 640 })
+    expect(after.pages[0]!.document_size).toEqual({ width: 1440, height: 4200 })
     expect(after.pages[0]!.notes).toHaveLength(2)
   })
 
@@ -248,5 +252,66 @@ describe('PageSession (URL-keyed continuity)', () => {
     await discardSession()
     await ps.flush()
     expect(await loadSession()).toBeNull()
+  })
+
+  it('flush preserves BOTH capture-owned intake fields (scroll/document_size) AND v1.6 context fields', async () => {
+    // Clobber-guard for the merge's top risk: a debounced content flush racing a
+    // background CAPTURE stamp must re-adopt EVERY capture-owned field, or it
+    // writes this tab's in-memory nulls back over the values the background just
+    // stamped. Covers the design intake fields (scroll/document_size) AND the
+    // v1.6 context fields in a single race.
+    await createSession()
+    const ps = await PageSession.init('https://a.com/x', 'X')
+    ps.addNote(note('N1', 'hi'))
+    await ps.flush()
+    // Simulate the background CAPTURE_PAGE stamp on the same page.
+    const stored = (await loadSession())!
+    stored.pages[0]!.screenshot = 'data:image/png;base64,xxx'
+    stored.pages[0]!.captured_at = '2026-07-13T15:00:00Z'
+    stored.pages[0]!.viewport = { width: 1440, height: 900, dpr: 2 }
+    stored.pages[0]!.scroll = { x: 0, y: 640 }
+    stored.pages[0]!.document_size = { width: 1440, height: 4200 }
+    stored.pages[0]!.build = { sha: 'abc1234def', source: 'meta' }
+    stored.pages[0]!.environment = 'local'
+    stored.pages[0]!.console_log = [{ ts: 't', kind: 'console.error', message: 'boom' }]
+    stored.pages[0]!.collector_error = 'partial'
+    await saveSession(stored)
+    // Content still holds null scroll/document_size/context — the clobber vector.
+    ps.addNote(note('N2', 'more'))
+    await ps.flush()
+    const after = (await loadSession())!
+    // Intake fields — FAIL without the mergeCaptureFieldsInto fix.
+    expect(after.pages[0]!.scroll).toEqual({ x: 0, y: 640 })
+    expect(after.pages[0]!.document_size).toEqual({ width: 1440, height: 4200 })
+    // Pre-existing capture fields — regression guard.
+    expect(after.pages[0]!.screenshot).toBe('data:image/png;base64,xxx')
+    expect(after.pages[0]!.viewport).toEqual({ width: 1440, height: 900, dpr: 2 })
+    expect(after.pages[0]!.captured_at).toBe('2026-07-13T15:00:00Z')
+    // v1.6 context fields.
+    expect(after.pages[0]!.build).toEqual({ sha: 'abc1234def', source: 'meta' })
+    expect(after.pages[0]!.environment).toBe('local')
+    expect(after.pages[0]!.console_log).toEqual([{ ts: 't', kind: 'console.error', message: 'boom' }])
+    expect(after.pages[0]!.collector_error).toBe('partial')
+    // Content annotations not clobbered by the capture merge.
+    expect(after.pages[0]!.notes.map((n) => n.text)).toEqual(['hi', 'more'])
+  })
+
+  it('flush leaves collector_error ABSENT (not undefined) when the stored page has none', async () => {
+    // Mirror of the delete-vs-set contract in capture.ts/util.ts: a captured page
+    // with no collector error must not leave a `collector_error: undefined` key.
+    await createSession()
+    const ps = await PageSession.init('https://a.com/x', 'X')
+    ps.addNote(note('N1', 'hi'))
+    await ps.flush()
+    const stored = (await loadSession())!
+    stored.pages[0]!.screenshot = 'data:image/png;base64,xxx'
+    stored.pages[0]!.scroll = { x: 0, y: 0 }
+    stored.pages[0]!.document_size = { width: 800, height: 600 }
+    // No collector_error set on the stored page.
+    await saveSession(stored)
+    ps.addNote(note('N2', 'more'))
+    await ps.flush()
+    const after = (await loadSession())!
+    expect('collector_error' in after.pages[0]!).toBe(false)
   })
 })

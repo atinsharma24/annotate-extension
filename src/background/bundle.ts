@@ -2,14 +2,7 @@
 import { zipSync, strToU8, type Zippable } from 'fflate'
 import type { Session } from '../shared/types'
 import { buildAnnotationsJson, buildNotesMd, buildManifest, exportPageId } from '../shared/export'
-
-function dataUrlToBytes(dataUrl: string): Uint8Array {
-  const b64 = dataUrl.slice(dataUrl.indexOf(',') + 1)
-  const bin = atob(b64)
-  const bytes = new Uint8Array(bin.length)
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
-  return bytes
-}
+import { dataUrlToBytes } from './util'
 
 export function buildZip(session: Session, extVersion: string): Uint8Array {
   const files: Zippable = {

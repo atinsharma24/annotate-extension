@@ -2,11 +2,15 @@
 import type { PinnedElement } from '../../shared/types'
 import { captureElement } from '../lib/inspect'
 import { docToViewport } from '../../shared/coords'
+import { INK } from '../../shared/theme'
 
 const OVERLAY_SELECTOR = '[data-annotate-root]'
 
-/** Accent used for the hover highlight (DevTools blue). */
-const ACCENT = '#4c9ffe'
+/** Hover-inspect highlight uses the info ink; pins use the accent ink so the
+ *  "tool" reads distinct from red draw ink. */
+const HOVER_STROKE = INK.info
+const HOVER_FILL = 'var(--an-info-muted)'
+const PIN_STROKE = INK.accent
 
 /** Pointer must travel this far (px) before we retarget to a *different*
  *  deepest element — kills parent/child flicker on boundary pixels. */
@@ -204,10 +208,10 @@ export class SelectController {
       height: `${rect.height}px`,
       boxSizing: 'border-box',
       // Thick accent outline + a 1px white halo so it reads on any background.
-      border: `2px solid ${ACCENT}`,
-      boxShadow: '0 0 0 1px rgba(255, 255, 255, 0.9)',
-      background: 'rgba(76, 159, 254, 0.08)',
-      borderRadius: '1px',
+      border: `2px solid ${HOVER_STROKE}`,
+      boxShadow: `0 0 0 1px ${INK.haloStrong}`,
+      background: HOVER_FILL,
+      borderRadius: '2px',
       pointerEvents: 'none',
       zIndex: '2147483640',
     })
@@ -226,12 +230,12 @@ export class SelectController {
       top: `${tipTop}px`,
       maxWidth: '90vw',
       padding: '3px 8px',
-      borderRadius: '4px',
-      background: 'rgba(20, 20, 24, 0.96)',
-      color: '#f4f4f7',
-      border: '1px solid rgba(255, 255, 255, 0.14)',
-      boxShadow: '0 2px 8px rgba(0, 0, 0, 0.4)',
-      font: "600 12px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+      borderRadius: 'var(--an-r-sm)',
+      background: 'var(--an-bg-elevated)',
+      color: 'var(--an-text-primary)',
+      border: '1px solid var(--an-border-default)',
+      boxShadow: 'var(--an-shadow-md)',
+      font: '600 12px/1.5 var(--an-font-sans)',
       whiteSpace: 'nowrap',
       overflow: 'hidden',
       textOverflow: 'ellipsis',
@@ -304,8 +308,9 @@ export class SelectController {
       width: `${b.w}px`,
       height: `${b.h}px`,
       boxSizing: 'border-box',
-      border: '2px solid #ff3333',
-      borderRadius: '2px',
+      border: `2px solid ${PIN_STROKE}`,
+      borderRadius: '3px',
+      boxShadow: `0 0 0 1px ${INK.haloSoft}`,
       pointerEvents: 'none',
       zIndex: '2147483642',
     })
@@ -319,17 +324,19 @@ export class SelectController {
       left: `${b.x}px`,
       top: `${b.y}px`,
       transform: 'translate(-50%, -50%)',
-      minWidth: '18px',
-      height: '18px',
-      padding: '0 5px',
-      border: 'none',
-      borderRadius: '9px',
-      background: '#ff3333',
-      color: '#fff',
-      font: "700 11px/18px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+      minWidth: '20px',
+      height: '20px',
+      padding: '0 6px',
+      border: '1.5px solid var(--an-on-accent)',
+      borderRadius: 'var(--an-r-pill)',
+      background: PIN_STROKE,
+      color: INK.textInverse,
+      font: '700 11px/17px var(--an-font-sans)',
+      boxShadow: 'var(--an-shadow-sm)',
       cursor: 'pointer',
       pointerEvents: 'auto',
       zIndex: '2147483643',
+      animation: 'annotate-pop var(--an-dur-enter) var(--an-ease-out) both',
     })
     badge.addEventListener('click', (e) => {
       e.preventDefault()

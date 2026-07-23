@@ -8,11 +8,40 @@
 // entry via the `?script` import; the default export is the loader filename we
 // hand to chrome.scripting.executeScript.
 import contentScript from '../content/index?script'
-import { capturePage, isRestrictedUrl, type CaptureDeps, type Viewport } from './capture'
+import { capturePage, isRestrictedUrl, type CaptureDeps, type CaptureInfo, type PageContext } from './capture'
 import { buildZip } from './bundle'
 import { createSession, loadSession, saveSession, discardSession } from '../shared/session'
-import type { Msg, MsgResponse } from '../shared/types'
-import { downloadStamp, zipToDataUrl, prunEmptyPages, bytesToBase64, mergeCaptureIntoSession } from './util'
+import { loadConfig, loadEnvironments } from '../shared/config'
+import { classifyEnvironment } from '../shared/context'
+import { ApiError, fetchProjects, type ProjectSummary } from '../shared/api'
+import type { ScreenshotUpload } from '../shared/export'
+import type { EnvConfig, Msg, MsgResponse, SessionEnvironment } from '../shared/types'
+import { downloadStamp, zipToDataUrl, prunEmptyPages, bytesToBase64, mergeCaptureIntoSession, backfillEnvironments } from './util'
+import { performSubmit, guardSession, assertValidProjectId } from './submit'
+import {
+  OUTBOX_ALARM,
+  OUTBOX_HEARTBEAT_MINUTES,
+  loadOutbox,
+  saveOutbox,
+  clearOutbox,
+  markFailure,
+  isDue,
+  isSameJob,
+  type OutboxJob,
+} from './outbox'
+
+// Environment-domain adapter (merge Phase 2): the design track stores staging/
+// production as comma/newline-separated hostname strings under 'environments'
+// (shared/config.ts), while v1.6's classifyEnvironment expects an EnvConfig with
+// string[] lists. Bridge the two here so the collector's env classification runs
+// against the design storage — superseding the dropped options env module.
+const parseList = (s: string): string[] =>
+  s.split(/[,\n]/).map((x) => x.trim().toLowerCase()).filter(Boolean)
+
+async function loadEnvConfig(): Promise<EnvConfig> {
+  const e = await loadEnvironments()
+  return { staging: parseList(e.staging), production: parseList(e.production) }
+}
 
 // --- annotating-tabs tracking (chrome.storage.session) ----------------------
 
@@ -95,7 +124,7 @@ chrome.action.onClicked.addListener((tab) => {
  */
 async function startAnnotatingTab(tabId: number): Promise<void> {
   const hadSession = Boolean(await loadSession())
-  if (!hadSession) await createSession()
+  if (!hadSession) await createSession(await captureEnvironment(tabId))
   await addAnnotatingTab(tabId)
   try {
     await injectContentScript(tabId)
@@ -200,6 +229,36 @@ chrome.runtime.onMessage.addListener(
           .then(() => sendResponse({ ok: true }))
           .catch((err) => sendResponse({ ok: false, error: String(err) }))
         return true
+      case 'SUBMIT':
+        handleSubmit(tabId, msg.projectId)
+          .then((data) => sendResponse({ ok: true, data }))
+          .catch((err) => sendResponse({ ok: false, error: submitErrorMessage(err) }))
+        return true
+      case 'FETCH_PROJECTS':
+        handleFetchProjects()
+          .then((data) => sendResponse({ ok: true, data }))
+          .catch((err) => sendResponse({ ok: false, error: submitErrorMessage(err) }))
+        return true
+      case 'OUTBOX_STATUS':
+        outboxStatus()
+          .then((data) => sendResponse({ ok: true, data }))
+          .catch((err) => sendResponse({ ok: false, error: String(err) }))
+        return true
+      case 'OUTBOX_DISMISS':
+        dismissOutbox()
+          .then(() => sendResponse({ ok: true }))
+          .catch((err) => sendResponse({ ok: false, error: String(err) }))
+        return true
+      case 'OUTBOX_EXPORT_ZIP':
+        exportOutboxZip()
+          .then(() => sendResponse({ ok: true }))
+          .catch((err) => sendResponse({ ok: false, error: String(err) }))
+        return true
+      case 'OUTBOX_RETRY':
+        handleOutboxRetry(msg.projectId)
+          .then(() => sendResponse({ ok: true }))
+          .catch((err) => sendResponse({ ok: false, error: submitErrorMessage(err) }))
+        return true
       case 'DISCARD':
         handleDiscard(tabId)
           .then(() => sendResponse({ ok: true }))
@@ -239,8 +298,8 @@ async function handleCapture(
     const page = session.pages.find((p) => p.page_id === pageId)
     if (!page) throw new Error(`Page not found: ${pageId}`)
 
-    const viewport = await getViewport(tabId)
-    await capturePage(tabId, page, viewport, makeCaptureDeps(windowId))
+    const info = await getCaptureInfo(tabId)
+    await capturePage(tabId, page, info, makeCaptureDeps(windowId))
     // capturePage stamped the capture fields onto `page` (a member of the
     // snapshot loaded above). The user may have added annotations during the
     // round-trip that the content script flushed to storage; re-load the fresh
@@ -254,18 +313,53 @@ async function handleCapture(
   }
 }
 
-async function getViewport(tabId: number): Promise<Viewport> {
+async function getCaptureInfo(tabId: number): Promise<CaptureInfo> {
   const [result] = await chrome.scripting.executeScript({
     target: { tabId },
     func: () => ({
-      width: window.innerWidth,
-      height: window.innerHeight,
-      dpr: window.devicePixelRatio,
+      viewport: {
+        width: window.innerWidth,
+        height: window.innerHeight,
+        dpr: window.devicePixelRatio,
+      },
+      scroll: { x: window.scrollX, y: window.scrollY },
+      documentSize: {
+        width: document.documentElement.scrollWidth,
+        height: document.documentElement.scrollHeight,
+      },
     }),
   })
-  const vp = result?.result as Viewport | undefined
-  if (!vp) throw new Error('Failed to read viewport')
-  return vp
+  const info = result?.result as CaptureInfo | undefined
+  if (!info) throw new Error('Failed to read viewport')
+  return info
+}
+
+/**
+ * Best-effort client environment read at session start (v1.3). Failure never
+ * blocks a session — the bundle simply carries `environment: null`.
+ */
+async function captureEnvironment(tabId: number): Promise<SessionEnvironment | null> {
+  try {
+    const [result] = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => ({
+        user_agent: navigator.userAgent,
+        platform: navigator.platform,
+        language: navigator.language,
+        screen: { width: window.screen.width, height: window.screen.height },
+        dpr: window.devicePixelRatio,
+      }),
+    })
+    const env = result?.result as Omit<SessionEnvironment, 'extension_version' | 'captured_at'> | undefined
+    if (!env) return null
+    return {
+      ...env,
+      extension_version: chrome.runtime.getManifest().version,
+      captured_at: new Date().toISOString(),
+    }
+  } catch {
+    return null
+  }
 }
 
 function makeCaptureDeps(windowId: number | undefined): CaptureDeps {
@@ -296,6 +390,55 @@ function makeCaptureDeps(windowId: number | undefined): CaptureDeps {
       })
       return (result?.result as Record<string, boolean>) ?? {}
     },
+    getPageContext: async (tabId) => {
+      // MAIN world: window.__BUILD_SHA__ and the collector's snapshot live in
+      // the page's own world (the collector is a MAIN-world content script).
+      // Any failure — CSP-locked frame, navigation race, no collector — must
+      // degrade to nulls + collector_error, never fail the capture.
+      try {
+        const [result] = await chrome.scripting.executeScript({
+          target: { tabId },
+          world: 'MAIN',
+          func: () => {
+            const meta = document.querySelector('meta[name="build-sha"]')
+            const metaSha = meta?.getAttribute('content')?.trim() ?? ''
+            const win = window as unknown as {
+              __BUILD_SHA__?: unknown
+              __annotateCollector?: { snapshot?: () => unknown }
+            }
+            const winSha = typeof win.__BUILD_SHA__ === 'string' ? win.__BUILD_SHA__.trim() : ''
+            const build = metaSha
+              ? { sha: metaSha, source: 'meta' as const }
+              : winSha
+                ? { sha: winSha, source: 'window' as const }
+                : { sha: null, source: null }
+            const collector = win.__annotateCollector
+            let console_log: unknown = null
+            let collector_error: string | undefined
+            if (collector && typeof collector.snapshot === 'function') {
+              try {
+                console_log = collector.snapshot()
+              } catch (err) {
+                collector_error = 'collector snapshot failed: ' + String(err)
+              }
+            } else {
+              collector_error = 'collector not present on this page'
+            }
+            return { build, console_log, collector_error }
+          },
+        })
+        const ctx = result?.result as PageContext | undefined
+        if (!ctx) throw new Error('page context script returned no result')
+        return ctx
+      } catch (err) {
+        return {
+          build: { sha: null, source: null },
+          console_log: null,
+          collector_error: String(err),
+        }
+      }
+    },
+    getEnvironment: async (url) => classifyEnvironment(url, await loadEnvConfig()),
     now: () => new Date().toISOString(),
   }
 }
@@ -314,7 +457,9 @@ async function handlePublish(tabId: number | undefined): Promise<void> {
   await saveSession(session)
   try {
     // Uncaptured pages still export (design §3) — annotations are data without pixels.
-    const zip = buildZip(pruned, chrome.runtime.getManifest().version)
+    // Backfill environment for pages the capture path never classified.
+    const ready = backfillEnvironments(pruned, await loadEnvConfig())
+    const zip = buildZip(ready, chrome.runtime.getManifest().version)
     const stamp = downloadStamp(session.created_at)
     const url = zipToDataUrl(zip)
     await chrome.downloads.download({ url, filename: `feedback-session-${stamp}.zip` })
@@ -334,27 +479,317 @@ async function handlePublish(tabId: number | undefined): Promise<void> {
     }
     throw err
   }
-  // Success: the session is gone, so no annotating tab should re-inject. Notify
-  // every OTHER annotating tab to tear down its overlay (the toolbar sender does
-  // that itself), then remove the publishing tab; if publish was triggered
-  // without a tab context (popup), clear the whole set.
+  await finishSession(tabId)
+}
+
+/**
+ * Common tail of publish/submit/queue: the session is gone, so no annotating
+ * tab should re-inject. Notify every OTHER annotating tab to tear down its
+ * overlay (the toolbar sender does that itself), then remove the acting tab;
+ * with no tab context (popup-initiated), clear the whole set.
+ */
+async function finishSession(tabId: number | undefined): Promise<void> {
   await discardSession()
   await notifySessionEnded(tabId)
   if (tabId !== undefined) await removeAnnotatingTab(tabId)
   else await clearAnnotatingTabs()
 }
 
+// --- SUBMIT (Orbiter intake) ---------------------------------------------------
+
+export interface SubmitOutcome {
+  status: 'submitted' | 'queued'
+  bugs?: { id: string; title: string }[]
+  // True when the server holds the report in a review inbox instead of
+  // creating tickets immediately.
+  review?: boolean
+  nextRetryAt?: number
+}
+
+/**
+ * Popup-facing error text. ApiErrors are encoded `kind:message` so the popup
+ * can map them to guidance; everything else is the bare message (never the
+ * `Error: ` stringification, which would leak into the popup verbatim).
+ */
+function submitErrorMessage(err: unknown): string {
+  if (err instanceof ApiError) return `${err.kind}:${err.message}`
+  if (err instanceof Error) return err.message
+  return String(err)
+}
+
+/**
+ * Submit the session to Orbiter (mirrors handlePublish's status/rollback
+ * discipline). Retryable failures queue the pruned snapshot in the outbox —
+ * the report is then out of the user's hands either way, so the live session
+ * ends. Non-retryable failures roll the session back to 'active' so the user
+ * can fix the config (or fall back to zip export) without losing anything.
+ */
+async function handleSubmit(tabId: number | undefined, projectId: string): Promise<SubmitOutcome> {
+  const config = await loadConfig()
+  if (!config) throw new Error('Orbiter is not configured — open the extension options')
+  // The destination is picked per-send in the popup: reject a missing/malformed
+  // id here (before any status flip) so the session stays 'active' and the user
+  // re-picks. A local guard, never queued.
+  assertValidProjectId(projectId)
+  const session = await loadSession()
+  if (!session || session.pages.length === 0) throw new Error('Nothing to submit')
+  const pruned = prunEmptyPages(session)
+  guardSession(pruned) // throws before we flip status — session stays 'active'
+
+  // The outbox holds ONE report. A queued/dead report owns the only copy of an
+  // earlier session (its live session was discarded when it queued), so we must
+  // never overwrite it — that would lose it silently. Refuse the new submit
+  // (this session stays active: retry it once the queued one drains, or export
+  // it as a zip in the meantime). Thrown before the status flip, so nothing is
+  // lost either way.
+  if (await loadOutbox()) {
+    throw new Error(
+      'A previous report is still waiting to reach Orbiter — retry, dismiss, or download it first, then submit this one.',
+    )
+  }
+
+  session.status = 'publishing'
+  await saveSession(session)
+
+  // Backfill environment for pages the capture path never classified (notes-only,
+  // never-captured pages export with annotations but no screenshot). Mirrors
+  // handlePublish: the environment is URL-derivable even without a capture. Both
+  // the live submit and any queued retry then carry it — the outbox owns this
+  // backfilled snapshot, so retryOutbox replays it unchanged.
+  const ready = backfillEnvironments(pruned, await loadEnvConfig())
+
+  const creds = { apiBaseUrl: config.apiBaseUrl, apiKey: config.apiKey }
+  const uploaded: Record<string, ScreenshotUpload> = {}
+  try {
+    const result = await performSubmit(ready, projectId, creds, uploaded)
+    await finishSession(tabId)
+    return {
+      status: 'submitted',
+      bugs: result.bugs,
+      review: result.status === 'pending',
+    }
+  } catch (err) {
+    if (err instanceof ApiError && err.retryable) {
+      const job = markFailure(
+        {
+          sessionSnapshot: ready,
+          projectId,
+          uploaded,
+          attempts: 0,
+          nextAt: null,
+          state: 'queued',
+          lastError: '',
+        },
+        { message: err.message, retryable: true },
+        Date.now(),
+      )
+      await saveOutbox(job)
+      // Self-driving heartbeat (survives SW eviction); the nextAt gate in
+      // retryOutbox keeps the backoff exact.
+      chrome.alarms.create(OUTBOX_ALARM, { periodInMinutes: OUTBOX_HEARTBEAT_MINUTES })
+      await finishSession(tabId)
+      return { status: 'queued', nextRetryAt: job.nextAt ?? undefined }
+    }
+    // Non-retryable (bad key, no access, validation): restore 'active'.
+    try {
+      const current = await loadSession()
+      if (current) {
+        current.status = 'active'
+        await saveSession(current)
+      }
+    } catch {
+      // Swallow: the submit error below is what matters.
+    }
+    throw err
+  }
+}
+
+/**
+ * List the projects this key can file into (server-side scoped to what the key's
+ * owner can access). Drives the popup's per-send picker. Throws when Orbiter
+ * isn't configured so the popup shows the connect path instead of an empty list.
+ */
+async function handleFetchProjects(): Promise<ProjectSummary[]> {
+  const config = await loadConfig()
+  if (!config) throw new Error('Orbiter is not configured — open the extension options')
+  return fetchProjects({ apiBaseUrl: config.apiBaseUrl, apiKey: config.apiKey })
+}
+
+/**
+ * Retry the queued report from where it left off (uploads are resumed). The
+ * terminal writes are guarded by job identity (session id): if the user
+ * dismissed or zipped the report while this retry was in flight, the slot is
+ * empty or holds a different report, so we must not clear or resurrect it.
+ */
+// Reentrancy guard: within one service-worker instance, keep at most one retry
+// in flight so an alarm firing while a reconcile-armed retry is mid-upload can't
+// double-POST the same report. Across SW instances (eviction + restart) the
+// server's session_id dedup is the backstop.
+let retryInFlight = false
+
+/**
+ * Make a background queued→dead transition visible — the popup that queued the
+ * report is long closed, so mirror the success badge with a warning mark that
+ * clears itself. (No chrome.notifications: that permission isn't requested.)
+ */
+function badgeDeadLetter(): void {
+  void chrome.action.setBadgeText({ text: '!' })
+  setTimeout(() => void chrome.action.setBadgeText({ text: '' }), 8000)
+}
+
+async function retryOutbox(): Promise<void> {
+  if (retryInFlight) return
+  const job = await loadOutbox()
+  // No queued job → no reason for the heartbeat to keep firing; clear it.
+  if (!job || job.state !== 'queued') {
+    await chrome.alarms.clear(OUTBOX_ALARM)
+    return
+  }
+  // Backoff gate: a heartbeat that fires before the job is due just returns; the
+  // next one re-checks. This preserves the exact backoff and the server limit.
+  if (!isDue(job, Date.now())) return
+  const config = await loadConfig()
+  if (!config) {
+    if (isSameJob(job, await loadOutbox())) {
+      await saveOutbox({ ...job, state: 'dead', nextAt: null, lastError: 'Orbiter connection removed' })
+      await chrome.alarms.clear(OUTBOX_ALARM) // dead — stop the heartbeat
+      badgeDeadLetter()
+    }
+    return
+  }
+  retryInFlight = true
+  try {
+    await performSubmit(
+      job.sessionSnapshot,
+      job.projectId,
+      { apiBaseUrl: config.apiBaseUrl, apiKey: config.apiKey },
+      job.uploaded,
+    )
+    if (isSameJob(job, await loadOutbox())) await clearOutbox()
+    await chrome.alarms.clear(OUTBOX_ALARM) // drained — stop the heartbeat
+    // Quiet success signal — the popup that queued it is long closed.
+    void chrome.action.setBadgeText({ text: '✓' })
+    setTimeout(() => void chrome.action.setBadgeText({ text: '' }), 5000)
+  } catch (err) {
+    if (!isSameJob(job, await loadOutbox())) return // dismissed/replaced mid-retry
+    const retryable = err instanceof ApiError ? err.retryable : false
+    const message = err instanceof Error ? err.message : String(err)
+    const next: OutboxJob = markFailure(job, { message, retryable }, Date.now())
+    await saveOutbox(next)
+    // On queued → the heartbeat already re-fires (no one-shot needed). On dead →
+    // stop the heartbeat and badge the background death so it isn't invisible.
+    if (next.state === 'dead') {
+      await chrome.alarms.clear(OUTBOX_ALARM)
+      badgeDeadLetter()
+    }
+  } finally {
+    retryInFlight = false
+  }
+}
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === OUTBOX_ALARM) void retryOutbox()
+})
+
+/**
+ * Ensure the periodic retry heartbeat exists iff a queued report exists, and is
+ * cleared otherwise. Runs on every SW cold start (startup, install, and the
+ * bare call below), so a stranded queued job — left with no alarm by a retry
+ * that died mid-flight (SW eviction, crash) — is re-driven the next time
+ * anything touches the extension. A periodic alarm re-schedules itself on every
+ * fire and survives eviction, so no single missed create can strand a job.
+ */
+async function reconcileOutbox(): Promise<void> {
+  const job = await loadOutbox()
+  if (job && job.state === 'queued') {
+    // Check-then-create: re-creating a same-named alarm cancels + reschedules its
+    // first fire to +period, so an UNCONDITIONAL create on every SW cold start
+    // (frequent — tab-load wakes) would keep pushing the retry out and starve it.
+    // Only arm the heartbeat when one isn't already scheduled.
+    if (!(await chrome.alarms.get(OUTBOX_ALARM))) {
+      chrome.alarms.create(OUTBOX_ALARM, { periodInMinutes: OUTBOX_HEARTBEAT_MINUTES })
+    }
+  } else {
+    await chrome.alarms.clear(OUTBOX_ALARM)
+  }
+}
+
+chrome.runtime.onStartup.addListener(() => void reconcileOutbox())
+chrome.runtime.onInstalled.addListener(() => void reconcileOutbox())
+// A one-shot retry alarm is consumed when the retry starts, so a retry that
+// dies mid-flight leaves the job queued with no pending alarm. onStartup only
+// fires on browser launch — not on a normal SW wake — so also reconcile on
+// every SW cold start (popup open, message, alarm all re-execute this module),
+// which re-arms a stranded retry the next time anything touches the extension.
+void reconcileOutbox()
+
+export interface OutboxStatusData {
+  present: boolean
+  state?: 'queued' | 'dead'
+  attempts?: number
+  nextAt?: number | null
+  lastError?: string
+}
+
+async function outboxStatus(): Promise<OutboxStatusData> {
+  const job = await loadOutbox()
+  if (!job) return { present: false }
+  return {
+    present: true,
+    state: job.state,
+    attempts: job.attempts,
+    nextAt: job.nextAt,
+    lastError: job.lastError,
+  }
+}
+
+async function dismissOutbox(): Promise<void> {
+  await clearOutbox()
+  await chrome.alarms.clear(OUTBOX_ALARM)
+}
+
+/** Salvage a queued/dead report as the classic zip download, then drop it. */
+async function exportOutboxZip(): Promise<void> {
+  const job = await loadOutbox()
+  if (!job) throw new Error('No queued report')
+  const zip = buildZip(job.sessionSnapshot, chrome.runtime.getManifest().version)
+  await chrome.downloads.download({
+    url: zipToDataUrl(zip),
+    filename: `feedback-session-${downloadStamp(job.sessionSnapshot.created_at)}.zip`,
+  })
+  await dismissOutbox()
+}
+
+/**
+ * Recover the queued/dead report — optionally into a DIFFERENT project. When a
+ * projectId is supplied (the outbox "Change project & retry" control), rewrite
+ * the destination and re-queue with a fresh backoff budget so the retry fires
+ * now; the outbox equivalent of an inbox reassignment. Then drive one retry
+ * immediately (alarms have a ≥30s floor). An invalid id throws a local guard —
+ * the report is left untouched.
+ */
+async function handleOutboxRetry(projectId?: string): Promise<void> {
+  const job = await loadOutbox()
+  if (!job) throw new Error('No queued report')
+  if (projectId !== undefined) {
+    assertValidProjectId(projectId)
+    // Don't re-target while a retry is mid-flight: that retry holds the old
+    // snapshot and its terminal write would clobber the re-target (or file to the
+    // old project). Ask the user to retry once it settles.
+    if (retryInFlight) throw new Error('A retry is already running — try again in a moment.')
+    await saveOutbox({ ...job, projectId, state: 'queued', nextAt: null, attempts: 0, lastError: '' })
+    chrome.alarms.create(OUTBOX_ALARM, { periodInMinutes: OUTBOX_HEARTBEAT_MINUTES })
+  }
+  await retryOutbox()
+}
+
 // --- DISCARD -----------------------------------------------------------------
 
 async function handleDiscard(tabId: number | undefined): Promise<void> {
-  await discardSession()
-  // Notify every OTHER annotating tab to tear down (the toolbar sender does that
-  // itself). Then drop the discarding tab; a popup-initiated discard (no tab
-  // context) clears the whole set so stale tab ids can't re-inject a later
-  // session.
-  await notifySessionEnded(tabId)
-  if (tabId !== undefined) await removeAnnotatingTab(tabId)
-  else await clearAnnotatingTabs()
+  // finishSession notifies every OTHER annotating tab to tear down (the
+  // toolbar sender does that itself); a popup-initiated discard (no tab
+  // context) clears the whole set so stale tab ids can't re-inject later.
+  await finishSession(tabId)
 }
 
 // --- SESSION_STATUS ----------------------------------------------------------
@@ -363,11 +798,19 @@ interface SessionStatus {
   active: boolean
   pageCount?: number
   annotationCounts?: { elements: number; drawings: number; notes: number }
+  /** Orbiter connection configured — the popup offers Submit instead of zip-first. */
+  configured: boolean
+  outbox: OutboxStatusData
 }
 
 async function handleSessionStatus(): Promise<SessionStatus> {
-  const session = await loadSession()
-  if (!session) return { active: false }
+  const [session, config, outbox] = await Promise.all([
+    loadSession(),
+    loadConfig(),
+    outboxStatus(),
+  ])
+  const base = { configured: config !== null, outbox }
+  if (!session) return { active: false, ...base }
   const annotationCounts = session.pages.reduce(
     (acc, p) => {
       acc.elements += p.elements.length
@@ -377,7 +820,7 @@ async function handleSessionStatus(): Promise<SessionStatus> {
     },
     { elements: 0, drawings: 0, notes: 0 },
   )
-  return { active: true, pageCount: session.pages.length, annotationCounts }
+  return { active: true, pageCount: session.pages.length, annotationCounts, ...base }
 }
 
 // --- E2E test hooks ----------------------------------------------------------
@@ -471,8 +914,27 @@ if (__E2E__) {
     if (pruned.pages.length === 0) throw new Error('Nothing to publish')
     // Build the exact bundle PUBLISH would download, but return it as base64
     // instead of writing it to disk or discarding the session.
-    return bytesToBase64(buildZip(pruned, chrome.runtime.getManifest().version))
+    const ready = backfillEnvironments(pruned, await loadEnvConfig())
+    return bytesToBase64(buildZip(ready, chrome.runtime.getManifest().version))
   }
+
+  // Drive an outbox retry immediately (real alarms have a ≥30s floor, useless
+  // in a spec). Reuses the production retryOutbox path verbatim.
+  const retryOutboxNow = async (): Promise<void> => {
+    await retryOutbox()
+  }
+
+  // Invoke the real SUBMIT handler (popup-equivalent, no tab context) and
+  // report its outcome/refusal. Lets a spec exercise handleSubmit's
+  // refuse-to-overwrite guard directly, independent of the popup button state.
+  // Threads a valid default projectId (the popup supplies one per send).
+  const submitForTest = (
+    projectId = 'a1b2c3d4e5f6a1b2c3d4e5f6',
+  ): Promise<{ ok: boolean; error?: string }> =>
+    handleSubmit(undefined, projectId).then(
+      () => ({ ok: true }),
+      (err) => ({ ok: false, error: submitErrorMessage(err) }),
+    )
 
   Object.assign(globalThis as Record<string, unknown>, {
     startSessionForTab,
@@ -480,5 +942,7 @@ if (__E2E__) {
     captureForTab,
     discardForTest,
     publishDryRun,
+    retryOutboxNow,
+    submitForTest,
   })
 }

@@ -81,7 +81,7 @@ export function undoFlashLabel(popped: PoppedUndo): string {
   const { entry, cascadeNoteIds } = popped
   if (entry.kind === 'element' && cascadeNoteIds.length > 0) {
     const n = cascadeNoteIds.length
-    return `Undid ${entry.id} + ${n === 1 ? 'note' : `${n} notes`} ✓`
+    return `Undid ${entry.id} + ${n === 1 ? 'note' : `${n} notes`}`
   }
-  return `Undid ${entry.id} ✓`
+  return `Undid ${entry.id}`
 }

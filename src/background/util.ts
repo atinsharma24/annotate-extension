@@ -1,7 +1,8 @@
 // src/background/util.ts
 // Pure helpers for the background service worker, extracted so they are
 // unit-testable without the Chrome runtime (Task 16).
-import type { PageEntry, Session } from '../shared/types'
+import type { EnvConfig, PageEntry, Session } from '../shared/types'
+import { classifyEnvironment } from '../shared/context'
 
 /**
  * Publish-time pruning: PageSession creates a page entry eagerly on every
@@ -20,6 +21,23 @@ export function prunEmptyPages(session: Session): Session {
         p.drawings.length > 0 ||
         p.notes.length > 0 ||
         p.screenshot !== null,
+    ),
+  }
+}
+
+/**
+ * Publish-time environment backfill: pages that were never captured (they
+ * export with annotations but no screenshot) still deserve an environment —
+ * it's derivable from the URL alone. Pages the capture path already classified
+ * keep their capture-time value (the config may have changed since). Pure:
+ * returns a new Session; untouched pages are shared, backfilled ones are
+ * shallow-copied.
+ */
+export function backfillEnvironments(session: Session, cfg: EnvConfig): Session {
+  return {
+    ...session,
+    pages: session.pages.map((p) =>
+      p.environment == null ? { ...p, environment: classifyEnvironment(p.url, cfg) } : p,
     ),
   }
 }
@@ -52,6 +70,15 @@ export function bytesToBase64(bytes: Uint8Array): string {
 /** Wrap zip bytes as a downloadable data-URL (service workers lack `URL.createObjectURL`). */
 export function zipToDataUrl(zip: Uint8Array): string {
   return 'data:application/zip;base64,' + bytesToBase64(zip)
+}
+
+/** Decode a data-URL's base64 payload to raw bytes. */
+export function dataUrlToBytes(dataUrl: string): Uint8Array {
+  const b64 = dataUrl.slice(dataUrl.indexOf(',') + 1)
+  const bin = atob(b64)
+  const bytes = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+  return bytes
 }
 
 /**
@@ -87,6 +114,14 @@ export function mergeCaptureIntoSession(
   target.screenshot = capturedPage.screenshot
   target.captured_at = capturedPage.captured_at
   target.viewport = capturedPage.viewport
+  target.scroll = capturedPage.scroll
+  target.document_size = capturedPage.document_size
+  // v1.6 context fields are capture-owned like the three above.
+  target.build = capturedPage.build ?? null
+  target.environment = capturedPage.environment ?? null
+  target.console_log = capturedPage.console_log ?? null
+  if (capturedPage.collector_error === undefined) delete target.collector_error
+  else target.collector_error = capturedPage.collector_error
 
   const capturedEls = new Map(capturedPage.elements.map((e) => [e.id, e]))
   for (const el of target.elements) {
