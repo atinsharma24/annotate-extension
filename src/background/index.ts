@@ -630,7 +630,13 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 async function reconcileOutbox(): Promise<void> {
   const job = await loadOutbox()
   if (job && job.state === 'queued') {
-    chrome.alarms.create(OUTBOX_ALARM, { periodInMinutes: OUTBOX_HEARTBEAT_MINUTES })
+    // Check-then-create: re-creating a same-named alarm cancels + reschedules its
+    // first fire to +period, so an UNCONDITIONAL create on every SW cold start
+    // (frequent — tab-load wakes) would keep pushing the retry out and starve it.
+    // Only arm the heartbeat when one isn't already scheduled.
+    if (!(await chrome.alarms.get(OUTBOX_ALARM))) {
+      chrome.alarms.create(OUTBOX_ALARM, { periodInMinutes: OUTBOX_HEARTBEAT_MINUTES })
+    }
   } else {
     await chrome.alarms.clear(OUTBOX_ALARM)
   }
@@ -695,6 +701,10 @@ async function handleOutboxRetry(projectId?: string): Promise<void> {
   if (!job) throw new Error('No queued report')
   if (projectId !== undefined) {
     assertValidProjectId(projectId)
+    // Don't re-target while a retry is mid-flight: that retry holds the old
+    // snapshot and its terminal write would clobber the re-target (or file to the
+    // old project). Ask the user to retry once it settles.
+    if (retryInFlight) throw new Error('A retry is already running — try again in a moment.')
     await saveOutbox({ ...job, projectId, state: 'queued', nextAt: null, attempts: 0, lastError: '' })
     chrome.alarms.create(OUTBOX_ALARM, { periodInMinutes: OUTBOX_HEARTBEAT_MINUTES })
   }

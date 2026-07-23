@@ -169,6 +169,13 @@ function populateProjectSelect(select: HTMLSelectElement, onPick: (projectId: st
     )
     select.disabled = false
     onPick('') // still no explicit pick — Send stays disabled until the user chooses
+  }).catch(() => {
+    // chrome.runtime.sendMessage REJECTS (not resolves ok:false) when the SW is
+    // mid-cycle ("receiving end does not exist"); don't leave the picker wedged
+    // on 'Loading…' — fall back to the export-zip guidance, Send stays disabled.
+    select.replaceChildren(placeholderOption("Couldn't load projects — export as zip"))
+    select.disabled = true
+    onPick('')
   })
 }
 
