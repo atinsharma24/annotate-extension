@@ -143,7 +143,7 @@ test('submit delivers a v1.3 bundle to Orbiter; a failed submit queues and retri
     expect(projectId).toBe(CONFIG.projectId)
     expect(bundle.schema_version).toBe('1.3')
     expect(bundle.environment?.user_agent).toContain('Mozilla')
-    expect(bundle.environment?.extension_version).toBe('0.2.0')
+    expect(bundle.environment?.extension_version).toBe('0.3.0')
 
     const first = bundle.pages[0]!
     expect(first.page_id).toBe('page-01')

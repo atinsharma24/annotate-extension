@@ -67,7 +67,7 @@ test('QA sweep: manifest, overlay isolation, annotation engine, metadata, bundle
 
     // ---- §1 manifest -------------------------------------------------------
     const manifest = await sw.evaluate(() => chrome.runtime.getManifest())
-    expect(manifest.version).toBe('0.2.0')
+    expect(manifest.version).toBe('0.3.0')
     expect(new Set(manifest.permissions)).toEqual(
       new Set(['activeTab', 'scripting', 'storage', 'unlimitedStorage', 'downloads', 'tabs', 'alarms']),
     )
@@ -118,7 +118,7 @@ test('QA sweep: manifest, overlay isolation, annotation engine, metadata, bundle
       return { env: s.environment, el: p.elements[0], note: p.notes[0], drawing: p.drawings[0] }
     })
     expect(stored.env).toBeTruthy()
-    expect(stored.env!.extension_version).toBe('0.2.0')
+    expect(stored.env!.extension_version).toBe('0.3.0')
     for (const k of [
       'selector',
       'tag',
