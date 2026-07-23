@@ -27,6 +27,8 @@ export interface PanelDeps {
    * silent capture path. Absent in headless/unit contexts.
    */
   onResnapshot?(pageId: string): void
+  /** Optional: full-page (scroll-and-stitch) snapshot of the CURRENT page. */
+  onFullSnapshot?(pageId: string): void
 }
 
 export interface Panel {
@@ -301,6 +303,19 @@ export function createPanel(deps: PanelDeps): Panel {
         deps.onResnapshot!(page.page_id)
       })
       head.appendChild(resnap)
+    }
+
+    // Full-page (scroll-and-stitch) snapshot — current page only.
+    if (isCurrent && deps.onFullSnapshot) {
+      const full = document.createElement('button')
+      full.type = 'button'
+      full.className = 'annotate-panel-resnap'
+      full.append(iconEl('camera', { size: 15 }), document.createTextNode('Full-page snapshot'))
+      full.addEventListener('click', (e) => {
+        e.stopPropagation()
+        deps.onFullSnapshot!(page.page_id)
+      })
+      head.appendChild(full)
     }
 
     sec.appendChild(head)

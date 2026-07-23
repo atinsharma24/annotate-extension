@@ -74,7 +74,7 @@ async function main(): Promise<void> {
     el.textContent = text
   }
 
-  function flashStatus(text: string): void {
+  function flashStatus(text: string, ms = 2500): void {
     const el = statusEl()
     if (!el) return
     if (statusTimer) clearTimeout(statusTimer)
@@ -82,7 +82,7 @@ async function main(): Promise<void> {
     statusTimer = setTimeout(() => {
       statusTimer = null
       updateStatus()
-    }, 2500)
+    }, ms)
   }
 
   // --- auto-snapshot (v1.2) -------------------------------------------------
@@ -450,6 +450,7 @@ async function main(): Promise<void> {
         },
         onJumpTo: (kind, pageId, id) => panelJumpTo(kind, pageId, id),
         onResnapshot: () => resnapshotPage(),
+        onFullSnapshot: () => resnapshotPage(true),
       })
       overlay.chromeLayerEl.appendChild(panel.el)
       panel.refresh()
@@ -585,19 +586,23 @@ async function main(): Promise<void> {
   // Silent re-snapshot of the CURRENT page (panel action). No out-of-viewport
   // confirm — auto-snapshot owns the "forgot to capture" foot-gun now; this is a
   // deliberate refresh of a stale screenshot. Flashes a lightweight confirmation.
-  function resnapshotPage(): void {
+  function resnapshotPage(fullPage = false): void {
     void (async () => {
       await ps.flush()
+      // Full-page scroll-and-stitch takes several seconds and visibly scrolls the
+      // page, so announce it (viewport re-snapshot stays silent-ish).
+      if (fullPage) flashStatus('Capturing full page…', 8000)
       try {
         const res = (await chrome.runtime.sendMessage({
           kind: 'CAPTURE_PAGE',
           pageId: ps.page.page_id,
+          fullPage,
         })) as MsgResponse | undefined
         if (res && res.ok === false) {
           flashStatus(`Snapshot failed: ${res.error}`)
           return
         }
-        flashStatus('Re-snapshotted')
+        flashStatus(fullPage ? 'Full page captured' : 'Re-snapshotted')
         // Refresh the panel so the current page's "captured" marker updates.
         if (panel && panel.isOpen) panel.refresh()
       } catch (err) {

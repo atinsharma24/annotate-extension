@@ -158,3 +158,60 @@ describe('capturePage', () => {
     expect(p.document_size).toEqual({ width: 1440, height: 2000 })
   })
 })
+
+describe('capturePage full-page selection', () => {
+  function baseDeps() {
+    const calls: string[] = []
+    return {
+      calls,
+      deps: {
+        sendToTab: vi.fn(async () => {}),
+        captureTab: vi.fn(async () => {
+          calls.push('viewport')
+          return 'data:image/png;base64,vp'
+        }),
+        captureFullTab: vi.fn(async () => {
+          calls.push('full')
+          return 'data:image/png;base64,full'
+        }),
+        checkSelectors: vi.fn(async () => ({})),
+        now: () => '2026-07-13T15:00:00Z',
+        ...contextDeps(),
+      },
+    }
+  }
+  const page = () => ({
+    page_id: 'p1', screenshot: null, captured_at: null, viewport: null,
+    scroll: null, document_size: null, elements: [], drawings: [], notes: [],
+    url: 'https://a.com', title: 'A',
+  })
+  const tall = {
+    viewport: { width: 1440, height: 900, dpr: 2 }, scroll: { x: 0, y: 0 },
+    documentSize: { width: 1440, height: 5000 },
+  }
+  const short = {
+    viewport: { width: 1440, height: 900, dpr: 2 }, scroll: { x: 0, y: 0 },
+    documentSize: { width: 1440, height: 700 },
+  }
+
+  it('stitches a full-page shot when asked and the page overflows the viewport', async () => {
+    const { calls, deps } = baseDeps()
+    await capturePage(1, page() as never, tall, deps, true)
+    expect(calls).toEqual(['full'])
+    expect(deps.captureTab).not.toHaveBeenCalled()
+  })
+
+  it('uses a viewport shot when full-page is not requested', async () => {
+    const { calls, deps } = baseDeps()
+    await capturePage(1, page() as never, tall, deps, false)
+    expect(calls).toEqual(['viewport'])
+    expect(deps.captureFullTab).not.toHaveBeenCalled()
+  })
+
+  it('falls back to a viewport shot when the page already fits the viewport', async () => {
+    const { calls, deps } = baseDeps()
+    await capturePage(1, page() as never, short, deps, true)
+    expect(calls).toEqual(['viewport'])
+    expect(deps.captureFullTab).not.toHaveBeenCalled()
+  })
+})

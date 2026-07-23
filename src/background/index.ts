@@ -9,6 +9,7 @@
 // hand to chrome.scripting.executeScript.
 import contentScript from '../content/index?script'
 import { capturePage, isRestrictedUrl, type CaptureDeps, type CaptureInfo, type PageContext } from './capture'
+import { planFullPageCapture } from './stitch'
 import { buildZip } from './bundle'
 import { createSession, loadSession, saveSession, discardSession } from '../shared/session'
 import { loadConfig, loadEnvironments } from '../shared/config'
@@ -16,7 +17,7 @@ import { classifyEnvironment } from '../shared/context'
 import { ApiError, fetchProjects, type ProjectSummary } from '../shared/api'
 import type { ScreenshotUpload } from '../shared/export'
 import type { EnvConfig, Msg, MsgResponse, SessionEnvironment } from '../shared/types'
-import { downloadStamp, zipToDataUrl, prunEmptyPages, bytesToBase64, mergeCaptureIntoSession, backfillEnvironments } from './util'
+import { downloadStamp, zipToDataUrl, prunEmptyPages, bytesToBase64, dataUrlToBytes, mergeCaptureIntoSession, backfillEnvironments } from './util'
 import { performSubmit, guardSession, assertValidProjectId } from './submit'
 import {
   OUTBOX_ALARM,
@@ -215,7 +216,7 @@ chrome.runtime.onMessage.addListener(
 
     switch (msg.kind) {
       case 'CAPTURE_PAGE':
-        handleCapture(msg.pageId, tabId, windowId)
+        handleCapture(msg.pageId, tabId, windowId, msg.fullPage ?? false)
           .then(() => sendResponse({ ok: true }))
           .catch((err) => sendResponse({ ok: false, error: String(err) }))
         return true
@@ -288,6 +289,7 @@ async function handleCapture(
   pageId: string,
   tabId: number | undefined,
   windowId: number | undefined,
+  fullPage = false,
 ): Promise<void> {
   if (tabId === undefined) throw new Error('No tab id for capture')
   if (capturesInFlight.has(tabId)) throw new Error('A capture is already in progress for this tab')
@@ -299,7 +301,7 @@ async function handleCapture(
     if (!page) throw new Error(`Page not found: ${pageId}`)
 
     const info = await getCaptureInfo(tabId)
-    await capturePage(tabId, page, info, makeCaptureDeps(windowId))
+    await capturePage(tabId, page, info, makeCaptureDeps(windowId), fullPage)
     // capturePage stamped the capture fields onto `page` (a member of the
     // snapshot loaded above). The user may have added annotations during the
     // round-trip that the content script flushed to storage; re-load the fresh
@@ -362,17 +364,111 @@ async function captureEnvironment(tabId: number): Promise<SessionEnvironment | n
   }
 }
 
+const MAX_STITCH_SEGMENTS = 20
+// captureVisibleTab is quota-limited to ~2/sec; keep frames just above 500ms.
+const CAPTURE_MIN_INTERVAL_MS = 550
+const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+
+function captureVisibleTabPng(windowId: number | undefined): Promise<string> {
+  // captureVisibleTab screenshots the active tab of the given window.
+  return windowId === undefined
+    ? chrome.tabs.captureVisibleTab({ format: 'png' })
+    : chrome.tabs.captureVisibleTab(windowId, { format: 'png' })
+}
+
+/**
+ * Full-page screenshot: scroll the tab a viewport at a time and stitch the frames
+ * onto one OffscreenCanvas. Best-effort — any failure (canvas unavailable, quota,
+ * an executeScript race) returns a single viewport shot and it never throws.
+ * position:fixed/sticky elements are hidden after the first (top) frame so they
+ * render once instead of repeating down the image; the original scroll position
+ * is always restored. Auto-capture stays viewport-only; this runs only for the
+ * explicit "Full-page snapshot" panel action.
+ */
+async function captureFullPage(
+  tabId: number,
+  windowId: number | undefined,
+  info: CaptureInfo,
+): Promise<string> {
+  try {
+    const dpr = info.viewport.dpr || 1
+    const plan = planFullPageCapture(info.documentSize.height, info.viewport.height, MAX_STITCH_SEGMENTS)
+    if (
+      plan.segments.length <= 1 ||
+      typeof OffscreenCanvas === 'undefined' ||
+      typeof createImageBitmap === 'undefined'
+    ) {
+      return await captureVisibleTabPng(windowId)
+    }
+
+    const canvas = new OffscreenCanvas(
+      Math.round(info.viewport.width * dpr),
+      Math.round(plan.canvasHeight * dpr),
+    )
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return await captureVisibleTabPng(windowId)
+
+    const scrollTo = (y: number): Promise<unknown> =>
+      chrome.scripting.executeScript({ target: { tabId }, func: (yy: number) => window.scrollTo(0, yy), args: [y] })
+
+    const setFixedHidden = (hide: boolean): Promise<unknown> =>
+      chrome.scripting.executeScript({
+        target: { tabId },
+        func: (h: boolean) => {
+          const ID = '__annotate_fp_hide'
+          document.getElementById(ID)?.remove()
+          for (const el of Array.from(document.querySelectorAll('[data-annotate-fp]')))
+            el.removeAttribute('data-annotate-fp')
+          if (!h) return
+          for (const el of Array.from(document.body.querySelectorAll<HTMLElement>('*'))) {
+            if (el.closest('[data-annotate-root]')) continue
+            const pos = getComputedStyle(el).position
+            if (pos === 'fixed' || pos === 'sticky') el.setAttribute('data-annotate-fp', '1')
+          }
+          const style = document.createElement('style')
+          style.id = ID
+          style.textContent = '[data-annotate-fp]{visibility:hidden !important;}'
+          document.documentElement.appendChild(style)
+        },
+        args: [hide],
+      })
+
+    let lastCaptureAt = 0
+    try {
+      for (let i = 0; i < plan.segments.length; i++) {
+        const seg = plan.segments[i]
+        if (!seg) continue
+        await scrollTo(seg.scrollY)
+        if (i === 1) await setFixedHidden(true).catch(() => {})
+        await delay(Math.max(CAPTURE_MIN_INTERVAL_MS - (Date.now() - lastCaptureAt), 120)) // settle paint + honor quota
+        const url = await captureVisibleTabPng(windowId)
+        lastCaptureAt = Date.now()
+        const bitmap = await createImageBitmap(
+          new Blob([dataUrlToBytes(url) as unknown as BlobPart], { type: 'image/png' }),
+        )
+        ctx.drawImage(bitmap, 0, Math.round(seg.destY * dpr))
+        bitmap.close()
+      }
+    } finally {
+      await setFixedHidden(false).catch(() => {})
+      await scrollTo(info.scroll.y).catch(() => {})
+    }
+
+    const blob = await canvas.convertToBlob({ type: 'image/png' })
+    return 'data:image/png;base64,' + bytesToBase64(new Uint8Array(await blob.arrayBuffer()))
+  } catch (err) {
+    console.warn('[annotate] full-page capture failed; using viewport shot', err)
+    return captureVisibleTabPng(windowId)
+  }
+}
+
 function makeCaptureDeps(windowId: number | undefined): CaptureDeps {
   return {
     sendToTab: async (tabId, msg) => {
       await chrome.tabs.sendMessage(tabId, msg)
     },
-    captureTab: async (_tabId) => {
-      // captureVisibleTab screenshots the active tab of the given window.
-      return windowId === undefined
-        ? chrome.tabs.captureVisibleTab({ format: 'png' })
-        : chrome.tabs.captureVisibleTab(windowId, { format: 'png' })
-    },
+    captureTab: async (_tabId) => captureVisibleTabPng(windowId),
+    captureFullTab: async (tabId, info) => captureFullPage(tabId, windowId, info),
     checkSelectors: async (tabId, selectors) => {
       const [result] = await chrome.scripting.executeScript({
         target: { tabId },
