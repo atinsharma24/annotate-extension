@@ -15,14 +15,14 @@ import {
   saveEnvironments,
 } from '../shared/config'
 import { icon, type IconName } from '../content/icons'
-import { themeCss, applyDocumentTheme, type ThemePref } from '../shared/theme'
+import { themeCss, watchDocumentTheme, type ThemePref } from '../shared/theme'
 import { validateInputs, describeConnectionError, describeConnected } from './render'
 
 // --- Theme bootstrap (single source of truth for the --an-* tokens). ---------
 const themeStyle = document.createElement('style')
 themeStyle.textContent = themeCss('root')
 document.head.prepend(themeStyle)
-applyDocumentTheme('system')
+let unwatchTheme = watchDocumentTheme('system')
 
 const baseUrlInput = document.getElementById('base-url') as HTMLInputElement
 const apiKeyInput = document.getElementById('api-key') as HTMLInputElement
@@ -144,30 +144,13 @@ async function saveEnv(): Promise<void> {
 
 // --- Theme control -----------------------------------------------------------
 const themeBtns = Array.from(themeSeg.querySelectorAll<HTMLButtonElement>('button[data-theme-choice]'))
-let themeMql: MediaQueryList | null = null
-function onScheme(): void {
-  applyDocumentTheme('system')
-}
-function bindThemeListener(pref: ThemePref): void {
-  if (themeMql) {
-    themeMql.removeEventListener?.('change', onScheme)
-    themeMql = null
-  }
-  if (pref !== 'system') return
-  try {
-    themeMql = matchMedia('(prefers-color-scheme: dark)')
-    themeMql.addEventListener?.('change', onScheme)
-  } catch {
-    themeMql = null
-  }
-}
 function setThemeUI(pref: ThemePref): void {
   for (const b of themeBtns) b.setAttribute('aria-pressed', String(b.dataset['themeChoice'] === pref))
 }
 function applyTheme(pref: ThemePref): void {
   setThemeUI(pref)
-  applyDocumentTheme(pref)
-  bindThemeListener(pref)
+  unwatchTheme()
+  unwatchTheme = watchDocumentTheme(pref)
 }
 for (const b of themeBtns) {
   b.addEventListener('click', () => {

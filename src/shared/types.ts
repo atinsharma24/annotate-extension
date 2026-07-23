@@ -115,7 +115,7 @@ export interface Session {
 }
 
 export type Msg =
-  | { kind: 'CAPTURE_PAGE'; pageId: string }
+  | { kind: 'CAPTURE_PAGE'; pageId: string; fullPage?: boolean }
   | { kind: 'START_SESSION' }
   | { kind: 'PUBLISH' }
   | { kind: 'SUBMIT'; projectId: string } // popup → background: submit session to the picked project

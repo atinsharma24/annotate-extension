@@ -45,6 +45,9 @@ export interface CaptureInfo {
 export interface CaptureDeps {
   sendToTab: (tabId: number, msg: { kind: 'HIDE_CHROME' | 'SHOW_CHROME' }) => Promise<void>
   captureTab: (tabId: number) => Promise<string>
+  /** Optional full-page (scroll-and-stitch) capture. Falls back to `captureTab`
+   *  when absent or when the page already fits within one viewport. */
+  captureFullTab?: (tabId: number, info: CaptureInfo) => Promise<string>
   checkSelectors: (
     tabId: number,
     selectors: { id: string; selector: string }[],
@@ -83,11 +86,16 @@ export async function capturePage(
   page: PageEntry,
   info: CaptureInfo,
   deps: CaptureDeps,
+  fullPage = false,
 ): Promise<void> {
   await deps.sendToTab(tabId, { kind: 'HIDE_CHROME' })
   let screenshot: string
   try {
-    screenshot = await deps.captureTab(tabId)
+    // Full-page only when asked, supported, and the page actually overflows the
+    // viewport — otherwise a plain viewport shot (also the stitch fallback).
+    const stitch =
+      fullPage && !!deps.captureFullTab && info.documentSize.height > info.viewport.height
+    screenshot = stitch ? await deps.captureFullTab!(tabId, info) : await deps.captureTab(tabId)
   } finally {
     await deps.sendToTab(tabId, { kind: 'SHOW_CHROME' })
   }
