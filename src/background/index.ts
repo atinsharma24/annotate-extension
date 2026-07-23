@@ -11,12 +11,11 @@ import contentScript from '../content/index?script'
 import { capturePage, isRestrictedUrl, type CaptureDeps, type CaptureInfo, type PageContext } from './capture'
 import { buildZip } from './bundle'
 import { createSession, loadSession, saveSession, discardSession } from '../shared/session'
-import { loadConfig } from '../shared/config'
+import { loadConfig, loadEnvironments } from '../shared/config'
 import { classifyEnvironment } from '../shared/context'
-import { loadEnvConfig } from '../shared/options'
 import { ApiError, fetchProjects, type ProjectSummary } from '../shared/api'
 import type { ScreenshotUpload } from '../shared/export'
-import type { Msg, MsgResponse, SessionEnvironment } from '../shared/types'
+import type { EnvConfig, Msg, MsgResponse, SessionEnvironment } from '../shared/types'
 import { downloadStamp, zipToDataUrl, prunEmptyPages, bytesToBase64, mergeCaptureIntoSession, backfillEnvironments } from './util'
 import { performSubmit, guardSession, assertValidProjectId } from './submit'
 import {
@@ -30,6 +29,19 @@ import {
   isSameJob,
   type OutboxJob,
 } from './outbox'
+
+// Environment-domain adapter (merge Phase 2): the design track stores staging/
+// production as comma/newline-separated hostname strings under 'environments'
+// (shared/config.ts), while v1.6's classifyEnvironment expects an EnvConfig with
+// string[] lists. Bridge the two here so the collector's env classification runs
+// against the design storage — superseding the dropped options env module.
+const parseList = (s: string): string[] =>
+  s.split(/[,\n]/).map((x) => x.trim().toLowerCase()).filter(Boolean)
+
+async function loadEnvConfig(): Promise<EnvConfig> {
+  const e = await loadEnvironments()
+  return { staging: parseList(e.staging), production: parseList(e.production) }
+}
 
 // --- annotating-tabs tracking (chrome.storage.session) ----------------------
 
