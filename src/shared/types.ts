@@ -30,6 +30,47 @@ export interface Note {
   anchor?: { x: number; y: number } // document coords, floating notes only
   text: string
   priority?: 1 | 2 | 3            // 1 = highest; absent when unset
+  // Collector entries (excluding warnings) observed in the 10s before this note
+  // was committed — lets triage tell "cosmetic complaint" from "something broke
+  // while they were looking". Absent on notes from pre-v1.6 sessions.
+  errors_in_last_10s?: number
+}
+
+// --- v1.6 context fields (schema 1.3) ---------------------------------------
+
+export type LogKind =
+  | 'console.error'
+  | 'console.warn'
+  | 'uncaught'
+  | 'unhandledrejection'
+  | 'network'
+
+/** One collector ring-buffer entry. Never carries bodies/headers; URLs are
+ *  query-stripped and messages capped at 500 chars (privacy guards). */
+export interface LogEntry {
+  ts: string                      // ISO timestamp
+  kind: LogKind
+  message: string
+  stack?: string
+  url?: string                    // network entries; query string stripped
+  status?: number                 // network entries; absent on pure network failure
+  method?: string
+  duration_ms?: number
+}
+
+/** Which build the page identified itself as (meta tag first, then
+ *  window.__BUILD_SHA__ — see CAPTURE.md). */
+export interface BuildInfo {
+  sha: string | null
+  source: 'meta' | 'window' | null
+}
+
+export type Environment = 'local' | 'preview' | 'staging' | 'production' | 'unknown'
+
+/** Options-page config: hostname lists for staging/production classification. */
+export interface EnvConfig {
+  staging: string[]
+  production: string[]
 }
 
 export interface PageEntry {
@@ -44,6 +85,14 @@ export interface PageEntry {
   elements: PinnedElement[]
   drawings: Drawing[]
   notes: Note[]
+  // v1.6 capture-owned context fields (stamped by the background at capture,
+  // carried through BOTH merge paths like screenshot/captured_at/viewport).
+  // Optional-typed so sessions stored by older builds keep loading; export
+  // defaults them to null.
+  build?: BuildInfo | null        // null until capture
+  environment?: Environment | null // null until capture (backfilled at publish)
+  console_log?: LogEntry[] | null // null = collector unavailable; [] = quiet page
+  collector_error?: string        // set when console_log is null because collection failed
 }
 
 /** Client environment captured once at session start (v1.3). */

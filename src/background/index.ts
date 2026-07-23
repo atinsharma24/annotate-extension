@@ -8,14 +8,16 @@
 // entry via the `?script` import; the default export is the loader filename we
 // hand to chrome.scripting.executeScript.
 import contentScript from '../content/index?script'
-import { capturePage, isRestrictedUrl, type CaptureDeps, type CaptureInfo } from './capture'
+import { capturePage, isRestrictedUrl, type CaptureDeps, type CaptureInfo, type PageContext } from './capture'
 import { buildZip } from './bundle'
 import { createSession, loadSession, saveSession, discardSession } from '../shared/session'
 import { loadConfig } from '../shared/config'
+import { classifyEnvironment } from '../shared/context'
+import { loadEnvConfig } from '../shared/options'
 import { ApiError, fetchProjects, type ProjectSummary } from '../shared/api'
 import type { ScreenshotUpload } from '../shared/export'
 import type { Msg, MsgResponse, SessionEnvironment } from '../shared/types'
-import { downloadStamp, zipToDataUrl, prunEmptyPages, bytesToBase64, mergeCaptureIntoSession } from './util'
+import { downloadStamp, zipToDataUrl, prunEmptyPages, bytesToBase64, mergeCaptureIntoSession, backfillEnvironments } from './util'
 import { performSubmit, guardSession, assertValidProjectId } from './submit'
 import {
   OUTBOX_ALARM,
@@ -376,6 +378,55 @@ function makeCaptureDeps(windowId: number | undefined): CaptureDeps {
       })
       return (result?.result as Record<string, boolean>) ?? {}
     },
+    getPageContext: async (tabId) => {
+      // MAIN world: window.__BUILD_SHA__ and the collector's snapshot live in
+      // the page's own world (the collector is a MAIN-world content script).
+      // Any failure — CSP-locked frame, navigation race, no collector — must
+      // degrade to nulls + collector_error, never fail the capture.
+      try {
+        const [result] = await chrome.scripting.executeScript({
+          target: { tabId },
+          world: 'MAIN',
+          func: () => {
+            const meta = document.querySelector('meta[name="build-sha"]')
+            const metaSha = meta?.getAttribute('content')?.trim() ?? ''
+            const win = window as unknown as {
+              __BUILD_SHA__?: unknown
+              __annotateCollector?: { snapshot?: () => unknown }
+            }
+            const winSha = typeof win.__BUILD_SHA__ === 'string' ? win.__BUILD_SHA__.trim() : ''
+            const build = metaSha
+              ? { sha: metaSha, source: 'meta' as const }
+              : winSha
+                ? { sha: winSha, source: 'window' as const }
+                : { sha: null, source: null }
+            const collector = win.__annotateCollector
+            let console_log: unknown = null
+            let collector_error: string | undefined
+            if (collector && typeof collector.snapshot === 'function') {
+              try {
+                console_log = collector.snapshot()
+              } catch (err) {
+                collector_error = 'collector snapshot failed: ' + String(err)
+              }
+            } else {
+              collector_error = 'collector not present on this page'
+            }
+            return { build, console_log, collector_error }
+          },
+        })
+        const ctx = result?.result as PageContext | undefined
+        if (!ctx) throw new Error('page context script returned no result')
+        return ctx
+      } catch (err) {
+        return {
+          build: { sha: null, source: null },
+          console_log: null,
+          collector_error: String(err),
+        }
+      }
+    },
+    getEnvironment: async (url) => classifyEnvironment(url, await loadEnvConfig()),
     now: () => new Date().toISOString(),
   }
 }
@@ -394,7 +445,9 @@ async function handlePublish(tabId: number | undefined): Promise<void> {
   await saveSession(session)
   try {
     // Uncaptured pages still export (design §3) — annotations are data without pixels.
-    const zip = buildZip(pruned, chrome.runtime.getManifest().version)
+    // Backfill environment for pages the capture path never classified.
+    const ready = backfillEnvironments(pruned, await loadEnvConfig())
+    const zip = buildZip(ready, chrome.runtime.getManifest().version)
     const stamp = downloadStamp(session.created_at)
     const url = zipToDataUrl(zip)
     await chrome.downloads.download({ url, filename: `feedback-session-${stamp}.zip` })
@@ -842,7 +895,8 @@ if (__E2E__) {
     if (pruned.pages.length === 0) throw new Error('Nothing to publish')
     // Build the exact bundle PUBLISH would download, but return it as base64
     // instead of writing it to disk or discarding the session.
-    return bytesToBase64(buildZip(pruned, chrome.runtime.getManifest().version))
+    const ready = backfillEnvironments(pruned, await loadEnvConfig())
+    return bytesToBase64(buildZip(ready, chrome.runtime.getManifest().version))
   }
 
   // Drive an outbox retry immediately (real alarms have a ≥30s floor, useless

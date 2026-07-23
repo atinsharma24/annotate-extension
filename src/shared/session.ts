@@ -106,6 +106,7 @@ export function createPageEntry(s: Session, url: string, title: string): PageEnt
     page_id: makePageId(),
     url, title,
     captured_at: null, viewport: null, scroll: null, document_size: null, screenshot: null,
+    build: null, environment: null, console_log: null,
     elements: [], drawings: [], notes: [],
   }
   s.pages.push(entry)
