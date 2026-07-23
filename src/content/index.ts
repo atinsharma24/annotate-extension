@@ -86,7 +86,7 @@ async function main(): Promise<void> {
   }
 
   // --- auto-snapshot (v1.2) -------------------------------------------------
-  // Manual 📸 becomes an override: after ANY annotation mutation on the current
+  // Manual re-snapshot becomes an override: after ANY annotation mutation on the current
   // page we schedule a silent auto-capture 1500ms after the LAST mutation. This
   // removes the "forgot to snapshot" foot-gun the manual-only flow had.
   const AUTO_CAPTURE_MS = 1500
@@ -598,7 +598,7 @@ async function main(): Promise<void> {
           return
         }
         flashStatus('Re-snapshotted')
-        // Refresh the panel so the current page's "✓ captured" marker updates.
+        // Refresh the panel so the current page's "captured" marker updates.
         if (panel && panel.isOpen) panel.refresh()
       } catch (err) {
         flashStatus('Snapshot failed')

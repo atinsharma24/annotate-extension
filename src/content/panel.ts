@@ -23,7 +23,7 @@ export interface PanelDeps {
   onJumpTo(kind: JumpKind, pageId: string, id: string): void
   /**
    * Optional: re-capture the CURRENT page's screenshot. When present, the
-   * current page section shows a "📸 Re-snapshot this page" action wired to the
+   * current page section shows a "Re-snapshot this page" action wired to the
    * silent capture path. Absent in headless/unit contexts.
    */
   onResnapshot?(pageId: string): void
