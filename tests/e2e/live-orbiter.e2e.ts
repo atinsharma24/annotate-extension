@@ -101,6 +101,36 @@ test('LIVE: a real annotation session becomes an Orbiter bug ticket', async () =
     await page.evaluate(() => (window as unknown as TestApi).__annotateTestApi.flush())
     expect(await pollForScreenshot(sw, 8_000)).toBe(true)
 
+    // v1.6 round-trip, extension half: the MAIN-world collector + capture-time
+    // stamping must have populated the diagnostics the Orbiter ticket renders —
+    // the fixture's build-sha meta, its document_start console.error, and the
+    // URL-derived environment. Unit tests mock the collector, so a real browser
+    // is the only place this collection is exercised. (Orbiter asserts the
+    // *rendered* Console/Environment block on its own side.)
+    const diag = await sw.evaluate(async () => {
+      const { session } = await chrome.storage.local.get('session')
+      const pages = (
+        session as
+          | {
+              pages?: Array<{
+                environment?: string | null
+                build?: { sha: string | null } | null
+                console_log?: Array<{ message?: string }> | null
+              }>
+            }
+          | undefined
+      )?.pages
+      const p = pages?.[pages.length - 1]
+      return {
+        environment: p?.environment ?? null,
+        buildSha: p?.build?.sha ?? null,
+        consoleMessages: (p?.console_log ?? []).map((e) => e.message ?? ''),
+      }
+    })
+    expect(diag.environment).toBe('local')
+    expect(diag.buildSha).toBe('e2ebuildsha1234567')
+    expect(diag.consoleMessages.some((m) => m.includes('payment widget failed to mount'))).toBe(true)
+
     const popup = await ctx.newPage()
     await popup.goto(`chrome-extension://${extensionId}/src/popup/index.html`)
     // Per-send picker: choose the destination project (fetched live from the
