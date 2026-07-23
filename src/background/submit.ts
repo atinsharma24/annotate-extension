@@ -17,19 +17,38 @@ import { bytesToBase64, dataUrlToBytes } from './util'
 import type { Session } from '../shared/types'
 
 export const MAX_PAGES = 30
-// The intake POST rides through Vercel's ~4.5MB body limit; with the R2 path
-// the bundle is KBs, with the inline fallback it is bounded by the budgets
-// below. 4M chars keeps comfortable headroom either way.
+// The intake POST rides through Vercel's ~4.5MB body limit. The real wire
+// boundary is UTF-8 BYTES of the whole `{ projectId, bundle }` envelope, not
+// UTF-16 chars of the bundle — a multibyte payload can be well under the char
+// budget yet over the byte limit and draw an opaque Vercel 413. MAX_BUNDLE_BYTES
+// guards the actual wire size with headroom under 4.5MB. MAX_BUNDLE_JSON_CHARS
+// is retained as the char-budget reference for the inline-fallback caps below.
+export const MAX_BUNDLE_BYTES = 4_000_000
 export const MAX_BUNDLE_JSON_CHARS = 4_000_000
 export const MAX_INLINE_CHARS_PER_SHOT = 2_000_000
 export const MAX_INLINE_CHARS_TOTAL = 3_000_000
 const MAX_EDGE_PX = 2560
+
+/** MongoDB ObjectId shape — the destination projectId the popup picker supplies. */
+const PROJECT_ID_RE = /^[a-f0-9]{24}$/i
 
 /** Local pre-flight problem (size caps, empty session) — never retried. */
 export class SubmitGuardError extends Error {
   constructor(message: string) {
     super(message)
     this.name = 'SubmitGuardError'
+  }
+}
+
+/**
+ * Guard the destination projectId at the message boundary: a missing/malformed
+ * id (no explicit pick, or a corrupted value) is a local, non-retryable problem
+ * — throw so the caller keeps the session 'active' and the user re-picks,
+ * rather than POSTing garbage that would 400/404.
+ */
+export function assertValidProjectId(projectId: string): void {
+  if (!PROJECT_ID_RE.test(projectId)) {
+    throw new SubmitGuardError('Pick a destination project before sending')
   }
 }
 
@@ -151,16 +170,23 @@ export async function performSubmit(
   // size is dominated by annotation data (screenshots become short refs), so an
   // over-cap bundle is over-cap regardless of upload outcome. Estimate with a
   // placeholder ref per captured page so we bail early instead of orphaning R2
-  // objects. The post-upload check below still catches the inline-fallback case.
-  if (JSON.stringify(buildSubmissionPayload(session, estimateUploads(session))).length > MAX_BUNDLE_JSON_CHARS) {
+  // objects. Measured in BYTES of the actual `{ projectId, bundle }` wire
+  // envelope so this fires exactly where Vercel would otherwise 413. The
+  // post-upload check below still catches the inline-fallback case.
+  if (wireBytes(projectId, buildSubmissionPayload(session, estimateUploads(session))) > MAX_BUNDLE_BYTES) {
     throw new SubmitGuardError('Annotation bundle too large — export as zip instead')
   }
   await uploadScreenshots(session, creds, uploaded, api)
   const bundle = buildSubmissionPayload(session, uploaded)
-  if (JSON.stringify(bundle).length > MAX_BUNDLE_JSON_CHARS) {
+  if (wireBytes(projectId, bundle) > MAX_BUNDLE_BYTES) {
     throw new SubmitGuardError('Annotation bundle too large — export as zip instead')
   }
   return api.submitIntake(creds, { projectId, bundle })
+}
+
+/** UTF-8 byte length of the exact POST body Orbiter receives (`{ projectId, bundle }`). */
+function wireBytes(projectId: string, bundle: unknown): number {
+  return new TextEncoder().encode(JSON.stringify({ projectId, bundle })).length
 }
 
 // Upper-bound-ish screenshot refs for the pre-flight estimate: a stand-in URL

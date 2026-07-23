@@ -6,7 +6,8 @@
 export type ApiErrorKind =
   | 'auth'          // 401 — bad or revoked key
   | 'forbidden'     // 403 — key valid, no access to the project
-  | 'validation'    // 400/404/413 and other 4xx — payload problem
+  | 'validation'    // 400/404 and other 4xx — payload problem
+  | 'too-large'     // 413 — body over the platform/server byte limit (Vercel or the server backstop)
   | 'conflict'      // 409 — session already submitted by another user
   | 'rate-limited'  // 429
   | 'server'        // 5xx
@@ -36,16 +37,37 @@ export interface ApiCredentials {
 interface Envelope<T> {
   success: boolean
   data: T
-  error?: { code?: string; message?: string }
+  error?: { code?: string; message?: string; details?: unknown }
 }
 
-function kindForStatus(status: number): ApiErrorKind {
+export function kindForStatus(status: number): ApiErrorKind {
   if (status === 401) return 'auth'
   if (status === 403) return 'forbidden'
   if (status === 409) return 'conflict'
+  if (status === 413) return 'too-large'
   if (status === 429) return 'rate-limited'
   if (status >= 500) return 'server'
   return 'validation'
+}
+
+/**
+ * Server 400s hardcode `error.message` to a generic string and stash the real
+ * field/size reason in `error.details` (which nothing used to read). Fold that
+ * into the surfaced message so the popup can show WHY a report was rejected
+ * instead of a bare "Validation failed".
+ */
+function foldDetails(message: string, details: unknown): string {
+  if (details === undefined || details === null || details === '') return message
+  let detail: string
+  if (typeof details === 'string') detail = details
+  else {
+    try {
+      detail = JSON.stringify(details)
+    } catch {
+      return message
+    }
+  }
+  return detail && detail !== message ? `${message}: ${detail}` : message
 }
 
 async function request<T>(creds: ApiCredentials, path: string, init?: RequestInit): Promise<T> {
@@ -71,9 +93,12 @@ async function request<T>(creds: ApiCredentials, path: string, init?: RequestIni
   }
 
   if (!res.ok || !envelope?.success) {
+    // A platform 413 (Vercel body limit) arrives with no envelope; status alone
+    // maps it to 'too-large' so the popup can still say "export as zip".
+    const base = envelope?.error?.message ?? `Orbiter returned HTTP ${res.status}`
     throw new ApiError(
       kindForStatus(res.status),
-      envelope?.error?.message ?? `Orbiter returned HTTP ${res.status}`,
+      foldDetails(base, envelope?.error?.details),
       res.status,
       envelope?.error?.code,
     )

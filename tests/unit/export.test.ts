@@ -1,6 +1,6 @@
 // tests/unit/export.test.ts
 import { describe, it, expect } from 'vitest'
-import { buildAnnotationsJson, buildNotesMd, buildManifest } from '../../src/shared/export'
+import { buildAnnotationsJson, buildNotesMd, buildManifest, buildSubmissionPayload } from '../../src/shared/export'
 import type { Session } from '../../src/shared/types'
 
 const session: Session = {
@@ -106,5 +106,131 @@ describe('export', () => {
   it('manifest.json has session metadata', () => {
     const m = JSON.parse(buildManifest(session, '0.1.0'))
     expect(m).toMatchObject({ session_id: 'abc', page_count: 1, extension_version: '0.1.0' })
+  })
+
+  // --- v1.6 context fields (schema 1.3) --------------------------------------
+
+  function contextSession(): Session {
+    const s = structuredClone(session)
+    s.pages[0]!.build = { sha: 'a3f9c21deadbeef42', source: 'meta' }
+    s.pages[0]!.environment = 'local'
+    s.pages[0]!.console_log = [
+      { ts: 't1', kind: 'console.error', message: 'boom' },
+      { ts: 't2', kind: 'console.warn', message: 'meh' },
+      { ts: 't3', kind: 'network', message: 'GET /api → 500', status: 500 },
+      { ts: 't4', kind: 'uncaught', message: 'ReferenceError' },
+    ]
+    return s
+  }
+
+  it('annotations.json carries build, environment, console_log per page', () => {
+    const out = JSON.parse(buildAnnotationsJson(contextSession()))
+    expect(out.pages[0].build).toEqual({ sha: 'a3f9c21deadbeef42', source: 'meta' })
+    expect(out.pages[0].environment).toBe('local')
+    expect(out.pages[0].console_log).toHaveLength(4)
+  })
+
+  it('annotations.json defaults missing context fields to null (legacy in-flight pages)', () => {
+    // Base session predates v1.6 — no build/environment/console_log keys at all.
+    const out = JSON.parse(buildAnnotationsJson(session))
+    expect(out.pages[0].build).toBeNull()
+    expect(out.pages[0].environment).toBeNull()
+    expect(out.pages[0].console_log).toBeNull()
+  })
+
+  it('annotations.json carries errors_in_last_10s on notes when present', () => {
+    const s = structuredClone(session)
+    s.pages[0]!.notes[0]!.errors_in_last_10s = 3
+    const out = JSON.parse(buildAnnotationsJson(s))
+    expect(out.pages[0].notes[0].errors_in_last_10s).toBe(3)
+    expect(out.pages[0].notes[1]).not.toHaveProperty('errors_in_last_10s')
+  })
+
+  it('notes.md page header carries the build · environment · error-count line', () => {
+    const md = buildNotesMd(contextSession())
+    // Short sha (7), environment, error count excluding warnings (3 of 4).
+    expect(md).toContain('build a3f9c21 · local · 3 console errors')
+    // Placed inside the page section, right after the url line.
+    expect(md.indexOf('## page-01')).toBeLessThan(md.indexOf('build a3f9c21'))
+  })
+
+  it('notes.md context line degrades to unknowns for pages without context', () => {
+    const md = buildNotesMd(session)
+    expect(md).toContain('build unknown · unknown · 0 console errors')
+  })
+
+  it('notes.md context line uses singular for exactly one error', () => {
+    const s = contextSession()
+    s.pages[0]!.console_log = [{ ts: 't1', kind: 'console.error', message: 'boom' }]
+    expect(buildNotesMd(s)).toContain('build a3f9c21 · local · 1 console error')
+    expect(buildNotesMd(s)).not.toContain('1 console errors')
+  })
+
+  it('manifest.json carries source, extension version, and a per-page summary index', () => {
+    const m = JSON.parse(buildManifest(contextSession(), '0.1.0'))
+    expect(m.source).toBe('extension')
+    expect(m.pages).toEqual([
+      {
+        page_id: 'page-01',
+        url: 'https://app.example.com/pricing',
+        environment: 'local',
+        build_sha: 'a3f9c21deadbeef42',
+        error_count: 3,
+      },
+    ])
+  })
+
+  it('manifest.json page index defaults to nulls/0 for legacy pages', () => {
+    const m = JSON.parse(buildManifest(session, '0.1.0'))
+    expect(m.pages).toEqual([
+      {
+        page_id: 'page-01',
+        url: 'https://app.example.com/pricing',
+        environment: null,
+        build_sha: null,
+        error_count: 0,
+      },
+    ])
+  })
+})
+
+describe('buildSubmissionPayload (Orbiter submit path)', () => {
+  it('carries per-page context + per-note errors_in_last_10s, with session and page environments coexisting', () => {
+    const s = structuredClone(session)
+    // Page-level context (v1.6): note the page-tier `environment` string is a
+    // DIFFERENT field from the session-level SessionEnvironment object.
+    s.pages[0]!.build = { sha: 'a3f9c21deadbeef42', source: 'meta' }
+    s.pages[0]!.environment = 'local'
+    s.pages[0]!.console_log = [{ ts: 't1', kind: 'console.error', message: 'boom' }]
+    s.pages[0]!.notes[1]!.errors_in_last_10s = 3
+
+    const out = buildSubmissionPayload(s, {
+      'pmxk3f-9a2c': { file_key: 'uploads/u/page-01.png', url: 'https://r2.dev/page-01.png?v=1' },
+    })
+
+    // Renumbered id + R2 screenshot ref (not inline base64).
+    expect(out.schema_version).toBe('1.3')
+    expect(out.pages[0]!.page_id).toBe('page-01')
+    expect(out.pages[0]!.screenshot).toEqual({
+      file_key: 'uploads/u/page-01.png',
+      url: 'https://r2.dev/page-01.png?v=1',
+    })
+    // Per-page context rides along (SubmissionPage spreads ...p).
+    expect(out.pages[0]!.build).toEqual({ sha: 'a3f9c21deadbeef42', source: 'meta' })
+    expect(out.pages[0]!.environment).toBe('local') // page tier
+    expect(out.pages[0]!.console_log).toEqual([{ ts: 't1', kind: 'console.error', message: 'boom' }])
+    expect(out.pages[0]!.notes[1]!.errors_in_last_10s).toBe(3)
+    // The two `environment`s live at two levels without collision: the bundle
+    // top-level carries the SessionEnvironment object.
+    expect(out.environment).toMatchObject({ user_agent: 'Mozilla/5.0 Test' })
+  })
+
+  it('emits absent context keys (not nulls) for a legacy page — the submit path does not null-default', () => {
+    // The base session predates v1.6: build/environment/console_log are absent.
+    const out = buildSubmissionPayload(session, {})
+    const page = out.pages[0]! as unknown as Record<string, unknown>
+    expect('build' in page).toBe(false)
+    expect('environment' in page).toBe(false)
+    expect('console_log' in page).toBe(false)
   })
 })

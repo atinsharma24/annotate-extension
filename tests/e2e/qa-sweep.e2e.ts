@@ -67,7 +67,7 @@ test('QA sweep: manifest, overlay isolation, annotation engine, metadata, bundle
 
     // ---- §1 manifest -------------------------------------------------------
     const manifest = await sw.evaluate(() => chrome.runtime.getManifest())
-    expect(manifest.version).toBe('0.2.0')
+    expect(manifest.version).toBe('0.3.0')
     expect(new Set(manifest.permissions)).toEqual(
       new Set(['activeTab', 'scripting', 'storage', 'unlimitedStorage', 'downloads', 'tabs', 'alarms']),
     )
@@ -118,7 +118,7 @@ test('QA sweep: manifest, overlay isolation, annotation engine, metadata, bundle
       return { env: s.environment, el: p.elements[0], note: p.notes[0], drawing: p.drawings[0] }
     })
     expect(stored.env).toBeTruthy()
-    expect(stored.env!.extension_version).toBe('0.2.0')
+    expect(stored.env!.extension_version).toBe('0.3.0')
     for (const k of [
       'selector',
       'tag',
@@ -135,7 +135,8 @@ test('QA sweep: manifest, overlay isolation, annotation engine, metadata, bundle
     expect(stored.note!.text).toBe('checkout button does nothing')
     expect(stored.note!.priority).toBe(1)
     expect(stored.drawing!.type).toBe('rect')
-    expect(String(stored.drawing!.color).toLowerCase()).toBe('#ff3333')
+    // Default ink is now the token red #ef4444 (was #ff3333) — see theme.ts.
+    expect(String(stored.drawing!.color).toLowerCase()).toBe('#ef4444')
 
     // ---- §8 undo removes the most recent creation (the drawing) ------------
     expect(await page.evaluate(() => (window as unknown as { __annotateTestApi: Api }).__annotateTestApi.undo())).toBe(true)

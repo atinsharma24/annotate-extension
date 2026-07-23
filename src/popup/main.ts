@@ -2,19 +2,35 @@
 // Action-popup entry point: the single way to start/resume, export, or discard a
 // session now that the manifest has a default_popup. Kept intentionally thin —
 // all decision/formatting logic lives in ./render (unit-tested); this file is
-// just DOM wiring and message round-trips.
+// just DOM wiring and message round-trips. The visual layer is token-driven
+// (see index.html + the injected themeCss('root') block) so it reads as a
+// sibling of the on-page overlay.
 import type { Msg, MsgResponse } from '../shared/types'
+import type { ProjectSummary } from '../shared/api'
+import { icon, type IconName } from '../content/icons'
+import { themeCss, applyDocumentTheme } from '../shared/theme'
+import { loadTheme } from '../shared/config'
 import {
-  describeStatus,
   stateFromResponse,
   describeOutbox,
   describeSubmitSuccess,
   describeSubmitError,
+  canSubmit,
   type StatusData,
   type SubmitOutcomeData,
 } from './render'
 
 const RESTRICTED_MSG = "Can't annotate this page (browser pages are blocked)."
+
+// --- Theme bootstrap ---------------------------------------------------------
+// Inject the shared --an-* token block (light + dark) as the single source of
+// truth, then resolve data-theme. Seed synchronously to avoid a flash, then
+// refine from the saved preference once storage resolves.
+const themeStyle = document.createElement('style')
+themeStyle.textContent = themeCss('root')
+document.head.prepend(themeStyle)
+applyDocumentTheme('system')
+void loadTheme().then(applyDocumentTheme)
 
 const app = document.getElementById('app') as HTMLElement
 
@@ -33,8 +49,62 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node
 }
 
+/** A button carrying a leading redrawn icon + a `.lbl` text span (so transient
+ *  label swaps via setLabel keep the icon). */
+function iconBtn(className: string, name: IconName, label: string): HTMLButtonElement {
+  const btn = el('button', { className })
+  const ico = el('span', { className: 'an-ico' })
+  ico.setAttribute('aria-hidden', 'true')
+  ico.innerHTML = icon(name, { size: 16 })
+  btn.append(ico, el('span', { className: 'lbl', textContent: label }))
+  return btn
+}
+
+/** Swap a button's visible label without discarding its leading icon. */
+function setLabel(btn: HTMLButtonElement, text: string): void {
+  const lbl = btn.querySelector<HTMLElement>('.lbl')
+  if (lbl) lbl.textContent = text
+  else btn.textContent = text
+}
+
+/** Show a success state on a button: swap its leading icon to the redrawn check
+ *  and set the label — no ✓ dingbat (§3 retires all emoji). */
+function markSuccess(btn: HTMLButtonElement, text: string): void {
+  const ico = btn.querySelector<HTMLElement>('.an-ico')
+  if (ico) ico.innerHTML = icon('check', { size: 16 })
+  setLabel(btn, text)
+}
+
 function clear(): void {
   app.replaceChildren()
+}
+
+/** Brand header: the gradient mark + "Annotate" wordmark, with an optional
+ *  session-summary subtitle. */
+function header(subtitle?: string): HTMLElement {
+  const head = el('div', { className: 'an-head' })
+  const mark = el('div', { className: 'an-mark' })
+  mark.setAttribute('aria-hidden', 'true')
+  mark.innerHTML = icon('brand', { size: 18 })
+  const col = el('div')
+  col.append(el('div', { className: 'an-wordmark', textContent: 'Annotate' }))
+  if (subtitle) col.append(el('div', { className: 'an-sub', textContent: subtitle }))
+  head.append(mark, col)
+  return head
+}
+
+/** Discrete, bolded per-type counts for the active session (§5 E3 stat row). */
+function statRow(data: StatusData): HTMLElement {
+  const c = data.annotationCounts ?? { elements: 0, drawings: 0, notes: 0 }
+  const pages = data.pageCount ?? 0
+  const stat = (n: number, singular: string): HTMLElement =>
+    el('span', {}, [el('b', { textContent: String(n) }), ` ${singular}${n === 1 ? '' : 's'}`])
+  return el('div', { className: 'an-stat' }, [
+    stat(c.elements, 'pin'),
+    stat(c.notes, 'note'),
+    stat(c.drawings, 'drawing'),
+    stat(pages, 'page'),
+  ])
 }
 
 function showMessage(text: string, kind: 'error' | 'ok' = 'error'): HTMLParagraphElement {
@@ -56,48 +126,131 @@ async function startSession(button: HTMLButtonElement): Promise<void> {
   else showMessage(res.error || 'Could not start annotating.')
 }
 
-// --- Queued/dead Orbiter report banner ----------------------------------------
+// --- Per-send project picker --------------------------------------------------
+// A submission requires an EXPLICIT project pick — there is no silent default.
+// The <select> is token-styled (.an-project in index.html) to match the options
+// page. It fetches the projects this key can file into on mount; `onPick` fires
+// with the chosen id ('' for the placeholder / loading / empty / error states)
+// so the caller can gate its Send button.
+
+interface ProjectPicker {
+  select: HTMLSelectElement
+  /** Re-fetch the list (e.g. after a 403 — access may have changed). */
+  refresh: () => void
+}
+
+function placeholderOption(text: string): HTMLOptionElement {
+  const o = el('option', { value: '', textContent: text, disabled: true })
+  o.selected = true
+  return o
+}
+
+function populateProjectSelect(select: HTMLSelectElement, onPick: (projectId: string) => void): void {
+  select.replaceChildren(placeholderOption('Loading projects…'))
+  select.disabled = true
+  onPick('')
+  void send({ kind: 'FETCH_PROJECTS' }).then((res) => {
+    if (!res.ok) {
+      select.replaceChildren(placeholderOption("Couldn't load projects — export as zip"))
+      select.disabled = true
+      onPick('')
+      return
+    }
+    const projects = (res.data ?? []) as ProjectSummary[]
+    if (projects.length === 0) {
+      select.replaceChildren(placeholderOption('No projects available — export as zip'))
+      select.disabled = true
+      onPick('')
+      return
+    }
+    select.replaceChildren(
+      placeholderOption('Select a project…'),
+      ...projects.map((p) => el('option', { value: p.id, textContent: p.name })),
+    )
+    select.disabled = false
+    onPick('') // still no explicit pick — Send stays disabled until the user chooses
+  }).catch(() => {
+    // chrome.runtime.sendMessage REJECTS (not resolves ok:false) when the SW is
+    // mid-cycle ("receiving end does not exist"); don't leave the picker wedged
+    // on 'Loading…' — fall back to the export-zip guidance, Send stays disabled.
+    select.replaceChildren(placeholderOption("Couldn't load projects — export as zip"))
+    select.disabled = true
+    onPick('')
+  })
+}
+
+function buildProjectPicker(onPick: (projectId: string) => void): ProjectPicker {
+  const select = el('select', { className: 'an-project' })
+  select.setAttribute('aria-label', 'Destination project')
+  select.addEventListener('change', () => onPick(select.value))
+  const refresh = (): void => populateProjectSelect(select, onPick)
+  refresh()
+  return { select, refresh }
+}
+
+// --- Queued/dead Orbiter report alert -----------------------------------------
 
 function buildOutboxSection(data: StatusData | undefined): HTMLElement | null {
   const outbox = data?.outbox
   const text = describeOutbox(outbox, Date.now())
   if (!text || !outbox) return null
 
-  const wrap = el('div', { className: 'actions' })
-  wrap.append(
-    el('p', { className: `msg${outbox.state === 'dead' ? ' msg-error' : ''}`, textContent: text }),
-  )
+  const dead = outbox.state === 'dead'
+  const alert = el('div', { className: `an-alert${dead ? ' is-dead' : ''}` })
+  alert.setAttribute('role', dead ? 'alert' : 'status')
+
+  const head = el('div', { className: 'an-alert-head' })
+  const ico = el('span', { className: 'an-ico' })
+  ico.setAttribute('aria-hidden', 'true')
+  ico.innerHTML = icon(dead ? 'warning' : 'clock', { size: 15 })
+  head.append(ico, el('span', { textContent: text }))
+
   // Recovery controls for BOTH states: a queued report auto-retries but the
   // user still needs an escape hatch (salvage it as a zip, or drop it so a new
   // session can be submitted); a dead report has exhausted its retries.
-  const download = el('button', { className: 'btn-ghost', textContent: 'Download as zip' })
+  const download = iconBtn('btn-ghost', 'download', 'Download as zip')
   download.addEventListener('click', () => {
     download.disabled = true
     void send({ kind: 'OUTBOX_EXPORT_ZIP' }).then(() => window.close())
   })
-  const dismiss = el('button', { className: 'btn-danger', textContent: 'Dismiss report' })
+  const dismiss = iconBtn('btn-danger', 'x', 'Dismiss report')
   dismiss.addEventListener('click', () => {
     dismiss.disabled = true
     void send({ kind: 'OUTBOX_DISMISS' }).then(() => void init())
   })
-  wrap.append(download, dismiss)
-  return wrap
+  const acts = el('div', { className: 'an-alert-actions' }, [download, dismiss])
+
+  // Change project & retry: recover a stuck report into a DIFFERENT project (the
+  // outbox equivalent of an inbox reassignment) — the common fix when the death
+  // was a lost-access 403. Requires an explicit pick, same as a fresh send.
+  const change = iconBtn('btn-ghost', 'send', 'Change project & retry')
+  change.disabled = true
+  let changeId = ''
+  const picker = buildProjectPicker((pid) => {
+    changeId = pid
+    change.disabled = !canSubmit(pid)
+  })
+  change.addEventListener('click', () => {
+    change.disabled = true
+    void send({ kind: 'OUTBOX_RETRY', projectId: changeId }).then(() => void init())
+  })
+  const changeRow = el('div', { className: 'an-alert-change' }, [picker.select, change])
+
+  alert.append(head, acts, changeRow)
+  return alert
 }
 
 function appendOutbox(data: StatusData | undefined): void {
   const section = buildOutboxSection(data)
-  if (section) app.append(el('div', { className: 'divider' }), section)
+  if (section) app.append(section)
 }
 
 // --- No-session screen -------------------------------------------------------
 
 function renderNone(data?: StatusData): void {
   clear()
-  app.append(el('h1', { className: 'title', textContent: 'Annotate' }))
-  const start = el('button', {
-    className: 'btn-primary',
-    textContent: 'Start annotating this page',
-  })
+  app.append(header('Turn a click into a ticket.'))
+  const start = iconBtn('btn-primary', 'draw', 'Start annotating this page')
   start.addEventListener('click', () => void startSession(start))
   app.append(el('div', { className: 'actions' }, [start]))
   if (!data?.configured) appendConnectLink()
@@ -106,7 +259,7 @@ function renderNone(data?: StatusData): void {
 
 /** Subtle path into the options page while Orbiter isn't configured. */
 function appendConnectLink(): void {
-  const link = el('button', { className: 'btn-ghost', textContent: 'Connect to Orbiter…' })
+  const link = iconBtn('btn-ghost', 'link', 'Connect to Orbiter…')
   link.addEventListener('click', () => void chrome.runtime.openOptionsPage())
   app.append(el('div', { className: 'actions' }, [link]))
 }
@@ -115,7 +268,7 @@ function appendConnectLink(): void {
 
 function renderRestricted(data?: StatusData): void {
   clear()
-  app.append(el('h1', { className: 'title', textContent: 'Annotate' }))
+  app.append(header())
   showMessage(RESTRICTED_MSG)
   appendOutbox(data)
 }
@@ -124,33 +277,44 @@ function renderRestricted(data?: StatusData): void {
 
 function renderActive(data: StatusData): void {
   clear()
-  app.append(el('h1', { className: 'title', textContent: describeStatus(data) }))
+  app.append(header())
+  app.append(statRow(data))
 
-  const annotate = el('button', { className: 'btn-primary', textContent: 'Annotate this page' })
+  // One gradient primary per state (§5 E3 / principle 2): connected → "Send to
+  // Orbiter" is the primary and re-annotating is a ghost; unconnected → the
+  // annotate CTA is itself the primary.
+  const annotate = iconBtn(data.configured ? 'btn-ghost' : 'btn-primary', 'draw', 'Annotate this page')
   annotate.addEventListener('click', () => void startSession(annotate))
 
   const actions = el('div', { className: 'actions' }, [annotate])
 
   if (data.configured) {
     // Connected: Orbiter submit is the primary exit; zip export demoted.
-    const submitLabel = data.projectName
-      ? `📨 Send to Orbiter · ${data.projectName}`
-      : '📨 Send to Orbiter'
-    const submit = el('button', { className: 'btn-primary', textContent: submitLabel })
-    // A queued/failed report owns the single outbox slot; a new submit would be
-    // refused until it's resolved. Disable rather than let the click error out —
-    // the recovery controls are in the outbox banner below.
+    const submit = iconBtn('btn-primary', 'send', 'Send to Orbiter')
     if (data.outbox?.present) {
+      // A queued/failed report owns the single outbox slot; a new submit would
+      // be refused until it's resolved. Disable rather than let the click error
+      // out — the recovery controls (incl. change-project) are in the outbox
+      // alert below, so no picker is needed here.
       submit.disabled = true
       submit.title = 'Resolve the pending report below before submitting a new one.'
     } else {
-      submit.addEventListener('click', () => void doSubmit(submit, submitLabel))
+      // Per-send picker between the stat row and the actions. Send stays disabled
+      // until the user makes an EXPLICIT pick — there is no silent default.
+      submit.disabled = true
+      let projectId = ''
+      const picker = buildProjectPicker((pid) => {
+        projectId = pid
+        submit.disabled = !canSubmit(pid)
+      })
+      app.append(picker.select)
+      submit.addEventListener('click', () => void doSubmit(submit, () => projectId, picker.refresh))
     }
-    const exportBtn = el('button', { className: 'btn-ghost', textContent: 'Export zip' })
+    const exportBtn = iconBtn('btn-ghost', 'download', 'Export zip')
     exportBtn.addEventListener('click', () => void doExport(exportBtn))
     actions.append(submit, exportBtn)
   } else {
-    const exportBtn = el('button', { className: 'btn-ghost', textContent: '📤 Export feedback' })
+    const exportBtn = iconBtn('btn-ghost', 'download', 'Export feedback')
     exportBtn.addEventListener('click', () => void doExport(exportBtn))
     actions.append(exportBtn)
   }
@@ -166,7 +330,7 @@ async function doExport(button: HTMLButtonElement): Promise<void> {
   button.disabled = true
   const res = await send({ kind: 'PUBLISH' })
   if (res.ok) {
-    button.textContent = 'Exported ✓ — check Downloads'
+    markSuccess(button, 'Exported — check Downloads')
     setTimeout(() => window.close(), 1500)
     return
   }
@@ -174,25 +338,43 @@ async function doExport(button: HTMLButtonElement): Promise<void> {
   showMessage(res.error || 'Export failed.')
 }
 
-async function doSubmit(button: HTMLButtonElement, idleLabel: string): Promise<void> {
+async function doSubmit(
+  button: HTMLButtonElement,
+  getProjectId: () => string,
+  refreshPicker: () => void,
+): Promise<void> {
+  const projectId = getProjectId()
+  if (!canSubmit(projectId)) return // guarded by the disabled button, belt-and-braces
   button.disabled = true
-  button.textContent = 'Submitting…'
-  const res = await send({ kind: 'SUBMIT' })
+  setLabel(button, 'Submitting…')
+  const res = await send({ kind: 'SUBMIT', projectId })
   if (res.ok) {
-    button.textContent = describeSubmitSuccess((res.data ?? { status: 'submitted' }) as SubmitOutcomeData)
+    markSuccess(button, describeSubmitSuccess((res.data ?? { status: 'submitted' }) as SubmitOutcomeData))
     setTimeout(() => window.close(), 1800)
     return
   }
-  button.disabled = false
-  button.textContent = idleLabel
-  showMessage(describeSubmitError(res.error || 'Submit failed.'))
+  setLabel(button, 'Send to Orbiter')
+  const err = res.error || 'Submit failed.'
+  showMessage(describeSubmitError(err))
+  if (err.startsWith('forbidden:')) {
+    // Access changed in the list→submit race: reload the picker inline and force
+    // a fresh pick (Send re-enables via the picker's change handler) — no Options
+    // round-trip, session intact.
+    button.disabled = true
+    refreshPicker()
+  } else {
+    // Same-project retry is futile for the other non-retryable kinds (too-large /
+    // validation / conflict) — leave Send enabled but point at Export zip via the
+    // surfaced message.
+    button.disabled = false
+  }
 }
 
 /** Discard control with an inline "Really discard? Yes / No" confirm swap. */
 function buildDiscard(): HTMLElement {
   const wrap = el('div')
 
-  const discard = el('button', { className: 'btn-danger', textContent: 'Discard session' })
+  const discard = iconBtn('btn-danger', 'discard', 'Discard session')
   discard.addEventListener('click', () => {
     wrap.replaceChildren(buildConfirm(wrap, discard))
   })

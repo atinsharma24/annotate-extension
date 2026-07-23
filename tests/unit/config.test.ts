@@ -3,11 +3,10 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import { __resetChromeStore } from '../setup'
 import { loadConfig, saveConfig, clearConfig, normalizeBaseUrl } from '../../src/shared/config'
 
+// Credentials only — the destination project is now picked per-send in the popup.
 const CONFIG = {
   apiBaseUrl: 'https://orbiter.example.com',
   apiKey: 'orbiter_abc123',
-  projectId: 'a1b2c3d4e5f6a1b2c3d4e5f6',
-  projectName: 'Client Portal',
 }
 
 describe('normalizeBaseUrl', () => {
@@ -21,8 +20,24 @@ describe('normalizeBaseUrl', () => {
 describe('config store', () => {
   beforeEach(() => __resetChromeStore())
 
-  it('round-trips a saved config', async () => {
+  it('round-trips a creds-only config (no project)', async () => {
     await saveConfig(CONFIG)
+    expect(await loadConfig()).toEqual(CONFIG)
+  })
+
+  it('persists credentials only, dropping any extra keys passed in', async () => {
+    // Even if a caller hands over a legacy-shaped object, only creds are stored.
+    await saveConfig({ ...CONFIG, projectId: 'x', projectName: 'y' } as typeof CONFIG)
+    const { config } = await chrome.storage.local.get('config')
+    expect(config).toEqual(CONFIG)
+    expect((config as Record<string, unknown>).projectId).toBeUndefined()
+  })
+
+  it('loads a legacy config that still carries projectId/projectName (no-op migration)', async () => {
+    await chrome.storage.local.set({
+      config: { ...CONFIG, projectId: 'a1b2c3d4e5f6a1b2c3d4e5f6', projectName: 'Client Portal' },
+    })
+    // Extra keys are ignored; creds load fine.
     expect(await loadConfig()).toEqual(CONFIG)
   })
 
@@ -35,8 +50,10 @@ describe('config store', () => {
     expect(await loadConfig()).toBeNull()
   })
 
-  it('returns null for a config missing required fields', async () => {
+  it('returns null for a config missing required credential fields', async () => {
     await chrome.storage.local.set({ config: { apiBaseUrl: 'https://x.dev', apiKey: '' } })
+    expect(await loadConfig()).toBeNull()
+    await chrome.storage.local.set({ config: { apiKey: 'orbiter_x' } })
     expect(await loadConfig()).toBeNull()
     await chrome.storage.local.set({ config: 'garbage' })
     expect(await loadConfig()).toBeNull()

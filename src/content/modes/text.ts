@@ -2,6 +2,11 @@
 import type { BBox, Note } from '../../shared/types'
 import { viewportToDoc, type Point } from '../../shared/coords'
 import { placeBeside } from '../lib/placement'
+import { PRIORITY_COLORS } from '../../shared/theme'
+import { icon } from '../icons'
+
+// Re-exported for consumers that import the priority palette from the text mode.
+export { PRIORITY_COLORS }
 
 export interface TextDeps {
   getNotes: () => Note[]
@@ -41,14 +46,6 @@ const NOTE_NOMINAL_W = 240
 const NOTE_NOMINAL_H = 80
 // Gutter kept between a clamped floating note's right edge and the page edge.
 const FLOATING_GAP = 8
-
-// Priority palette (P1 highest). styles.ts is owned by another agent, so these
-// live inline here: P1 red, P2 orange, P3 slate gray.
-export const PRIORITY_COLORS: Record<1 | 2 | 3, string> = {
-  1: '#e5484d',
-  2: '#f5a524',
-  3: '#8b8d98',
-}
 
 interface PendingNote {
   attachedTo: string | null
@@ -258,11 +255,13 @@ export class TextController {
     const update = (): void => {
       ;([1, 2, 3] as const).forEach((lvl) => {
         const chip = chips[lvl]
-        const color = PRIORITY_COLORS[lvl]
+        // Theme-aware priority token (flips light↔dark) so inactive chip text
+        // keeps AA contrast on the dark editor surface; --an-on-accent for active.
+        const token = `var(--an-p${lvl})`
         const active = this.pendingPriority === lvl
-        chip.style.background = active ? color : 'transparent'
-        chip.style.color = active ? '#ffffff' : color
-        chip.style.borderColor = color
+        chip.style.background = active ? token : 'transparent'
+        chip.style.color = active ? 'var(--an-on-accent)' : token
+        chip.style.borderColor = token
         chip.setAttribute('aria-pressed', active ? 'true' : 'false')
       })
     }
@@ -369,15 +368,16 @@ export class TextController {
     // the N-badge. Inline-styled (styles.ts is owned by another agent).
     let priorityChip: HTMLElement | null = null
     if (note.priority) {
-      const color = PRIORITY_COLORS[note.priority]
-      box.style.borderColor = color
+      // Left-border keeps the priority hex; the badge uses the theme-aware token
+      // so its fill/label track light↔dark (var(--an-p*) / var(--an-on-accent)).
+      box.style.borderColor = PRIORITY_COLORS[note.priority]
       priorityChip = document.createElement('span')
       priorityChip.className = 'annotate-note-priority-badge'
       priorityChip.dataset['priority'] = String(note.priority)
       priorityChip.textContent = `P${note.priority}`
       priorityChip.style.cssText =
         `flex:none;padding:0 5px;height:18px;line-height:18px;border-radius:9px;` +
-        `font-weight:700;font-size:11px;color:#ffffff;background:${color};`
+        `font-weight:700;font-size:11px;color:var(--an-on-accent);background:var(--an-p${note.priority});`
     }
 
     const body = document.createElement('span')
@@ -393,7 +393,7 @@ export class TextController {
     del.type = 'button'
     del.className = 'annotate-note-delete'
     del.setAttribute('aria-label', 'Delete note')
-    del.textContent = '×'
+    del.innerHTML = icon('x', { size: 13 })
     del.addEventListener('click', (e) => {
       e.preventDefault()
       e.stopPropagation()

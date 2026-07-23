@@ -3,6 +3,8 @@
 // skips anything under [data-annotate-root]).
 import { buildToolbar, type Mode } from './toolbar'
 import { OVERLAY_CSS } from './styles'
+import { icon, iconEl } from './icons'
+import { resolveTheme, prefersDark, DRAW_DEFAULT_COLOR, type ThemePref } from '../shared/theme'
 
 export type { Mode }
 
@@ -11,7 +13,7 @@ export type { DrawTool }
 
 export interface Overlay {
   mode: Mode
-  /** Current draw color (hex). Default '#ff3333'. */
+  /** Current draw color (hex). Default DRAW_DEFAULT_COLOR. */
   color: string
   /** Active shape tool (draw mode). Default 'rect'. Kept in sync by the
    *  toolbar's tool-button click handler; also settable by integration. */
@@ -28,6 +30,9 @@ export interface Overlay {
   setMinimized(v: boolean): void
   /** Set the text shown inside the minimized dot (e.g. the page count). */
   setDotLabel(s: string): void
+  /** Apply a theme preference (system|light|dark) to the shadow host. When
+   *  'system', it tracks the OS color-scheme live. */
+  setTheme(pref: ThemePref): void
   /** Show a transient pill below the toolbar (or anchored to the dot when
    *  minimized). Auto-removes after `ms`. A new call replaces the current one. */
   toast(msg: string, ms?: number): void
@@ -52,7 +57,31 @@ export function mountOverlay(): Overlay {
 
   const host = document.createElement('div')
   host.setAttribute('data-annotate-root', '')
+  // Seed the theme before first paint (system-resolved); index.ts refines this
+  // from the saved preference once config loads.
+  host.dataset['theme'] = resolveTheme('system', prefersDark())
   const shadow = host.attachShadow({ mode: 'closed' })
+
+  // Theme runtime: track the OS scheme only while the preference is 'system'.
+  let themePref: ThemePref = 'system'
+  let mql: MediaQueryList | null = null
+  const onSchemeChange = (): void => {
+    host.dataset['theme'] = resolveTheme(themePref, prefersDark())
+  }
+  const bindSchemeListener = (): void => {
+    if (mql) {
+      mql.removeEventListener?.('change', onSchemeChange)
+      mql = null
+    }
+    if (themePref !== 'system') return
+    try {
+      mql = matchMedia('(prefers-color-scheme: dark)')
+      mql.addEventListener?.('change', onSchemeChange)
+    } catch {
+      mql = null
+    }
+  }
+  bindSchemeListener()
 
   const style = document.createElement('style')
   style.textContent = OVERLAY_CSS
@@ -67,13 +96,17 @@ export function mountOverlay(): Overlay {
   const modeListeners: Array<(m: Mode) => void> = []
   let toolbarEl: HTMLElement
 
-  // Minimized dot — hidden until setMinimized(true). Lives in the chrome layer.
+  // Minimized dot → gradient brand FAB. Hidden until setMinimized(true).
   const dot = document.createElement('button')
   dot.type = 'button'
   dot.className = 'annotate-dot'
   dot.dataset['tip'] = 'Resume Annotate'
   dot.setAttribute('aria-label', 'Resume Annotate')
   dot.style.display = 'none'
+  dot.innerHTML = icon('brand', { size: 24 })
+  const dotCount = document.createElement('span')
+  dotCount.className = 'annotate-dot-count'
+  dot.appendChild(dotCount)
 
   // Transient toast + first-run hint state (created lazily).
   let toastEl: HTMLElement | null = null
@@ -82,7 +115,7 @@ export function mountOverlay(): Overlay {
 
   const overlay: Overlay = {
     mode: 'browse',
-    color: '#ff3333',
+    color: DRAW_DEFAULT_COLOR,
     tool: 'rect',
     minimized: false,
     hostEl: host,
@@ -113,7 +146,12 @@ export function mountOverlay(): Overlay {
       if (toastEl) toastEl.classList.toggle('annotate-toast-min', v)
     },
     setDotLabel(s) {
-      dot.textContent = s
+      dotCount.textContent = s
+    },
+    setTheme(pref) {
+      themePref = pref
+      host.dataset['theme'] = resolveTheme(pref, prefersDark())
+      bindSchemeListener()
     },
     toast(msg, ms = 2500) {
       if (toastTimer) {
@@ -127,7 +165,9 @@ export function mountOverlay(): Overlay {
       const el = document.createElement('div')
       el.className = 'annotate-toast'
       if (overlay.minimized) el.classList.add('annotate-toast-min')
-      el.textContent = msg
+      // Leading brand mark, then the message as a bare text node so
+      // el.textContent stays exactly the message.
+      el.append(iconEl('brand', { size: 16 }), document.createTextNode(msg))
       chromeLayerEl.appendChild(el)
       toastEl = el
       toastTimer = setTimeout(() => {
@@ -140,21 +180,37 @@ export function mountOverlay(): Overlay {
       if (hintEl) return
       const el = document.createElement('div')
       el.className = 'annotate-hint'
-      const text = document.createElement('span')
-      text.className = 'annotate-hint-text'
-      text.textContent =
-        '1 Pick a tool to annotate · 2 Browse & annotate across pages · 3 Publish once — snapshots are automatic'
+
+      const steps = document.createElement('div')
+      steps.className = 'annotate-hint-steps'
+      const STEP_TEXT = [
+        'Pick a tool to annotate',
+        'Browse & annotate across pages',
+        'Publish once — snapshots are automatic',
+      ]
+      STEP_TEXT.forEach((t, i) => {
+        const step = document.createElement('div')
+        step.className = 'annotate-hint-step'
+        const num = document.createElement('span')
+        num.className = 'annotate-hint-num'
+        num.textContent = String(i + 1)
+        const label = document.createElement('span')
+        label.textContent = t
+        step.append(num, label)
+        steps.appendChild(step)
+      })
+
       const close = document.createElement('button')
       close.type = 'button'
       close.className = 'annotate-hint-close'
-      close.textContent = '×'
+      close.innerHTML = icon('x', { size: 14 })
       close.dataset['tip'] = 'Dismiss'
       close.setAttribute('aria-label', 'Dismiss')
       close.addEventListener('click', () => {
         el.remove()
         hintEl = null
       })
-      el.append(text, close)
+      el.append(steps, close)
       chromeLayerEl.appendChild(el)
       hintEl = el
     },
@@ -168,6 +224,10 @@ export function mountOverlay(): Overlay {
       if (toastTimer) {
         clearTimeout(toastTimer)
         toastTimer = null
+      }
+      if (mql) {
+        mql.removeEventListener?.('change', onSchemeChange)
+        mql = null
       }
       host.remove()
       current = null

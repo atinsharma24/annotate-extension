@@ -1,48 +1,49 @@
 // Toolbar for the Annotate overlay. Mode buttons call overlay.setMode; action
 // buttons dispatch CustomEvents on the host element (content/index.ts listens
 // there); color swatches store the current color on the overlay; shape-tool
-// buttons (draw mode) set overlay.tool and dispatch annotate:tool.
+// buttons (draw mode) set overlay.tool and dispatch annotate:tool. The theme
+// toggle dispatches annotate:theme (handled in index.ts).
 import type { Overlay, DrawTool } from './overlay'
+import { icon, iconEl, type IconName } from './icons'
+import { DRAW_COLORS } from '../shared/theme'
 
 export type Mode = 'browse' | 'select' | 'draw' | 'text'
 
-export const COLORS = ['#ff3333', '#3355ff', '#22aa55', '#ffaa00'] as const
+/** Draw ink swatches (value + label), sourced from the shared token set. */
+export const COLORS = DRAW_COLORS.map((c) => c.value)
 
-const COLOR_TIPS: Record<string, string> = {
-  '#ff3333': 'Red',
-  '#3355ff': 'Blue',
-  '#22aa55': 'Green',
-  '#ffaa00': 'Orange',
-}
+const COLOR_TIPS: Record<string, string> = Object.fromEntries(
+  DRAW_COLORS.map((c) => [c.value, c.name]),
+)
 
-const MODES: ReadonlyArray<{ mode: Mode; label: string; tip: string }> = [
-  { mode: 'browse', label: '🖱', tip: 'Browse — use the page normally (Esc)' },
-  { mode: 'draw', label: '✏️', tip: 'Draw shapes' },
-  { mode: 'select', label: '⌖', tip: 'Pin elements' },
-  { mode: 'text', label: '📝', tip: 'Add notes' },
+const MODES: ReadonlyArray<{ mode: Mode; icon: IconName; tip: string }> = [
+  { mode: 'browse', icon: 'browse', tip: 'Browse — use the page normally (Esc)' },
+  { mode: 'draw', icon: 'draw', tip: 'Draw shapes' },
+  { mode: 'select', icon: 'select', tip: 'Pin elements' },
+  { mode: 'text', icon: 'text', tip: 'Add notes' },
 ]
 
 // Shape tools — visible only in draw mode via CSS on [data-mode='draw'].
-const TOOLS: ReadonlyArray<{ tool: DrawTool; label: string; tip: string }> = [
-  { tool: 'rect', label: '▭', tip: 'Rectangle' },
-  { tool: 'ellipse', label: '◯', tip: 'Ellipse' },
-  { tool: 'arrow', label: '↗', tip: 'Arrow' },
-  { tool: 'highlight', label: '🖍', tip: 'Highlight' },
-  { tool: 'pen', label: '✏', tip: 'Pen' },
+const TOOLS: ReadonlyArray<{ tool: DrawTool; icon: IconName; tip: string }> = [
+  { tool: 'rect', icon: 'rect', tip: 'Rectangle' },
+  { tool: 'ellipse', icon: 'ellipse', tip: 'Ellipse' },
+  { tool: 'arrow', icon: 'arrow', tip: 'Arrow' },
+  { tool: 'highlight', icon: 'highlight', tip: 'Highlight' },
+  { tool: 'pen', icon: 'pen', tip: 'Pen' },
 ]
 
 // Utility actions rendered before the terminal divider.
-const ACTIONS: ReadonlyArray<{ event: string; label: string; tip: string }> = [
-  { event: 'annotate:undo', label: '↩', tip: 'Undo' },
-  { event: 'annotate:panel', label: '☰', tip: 'Review session' },
-  { event: 'annotate:minimize', label: '–', tip: 'Minimize — session keeps running' },
+const ACTIONS: ReadonlyArray<{ event: string; icon: IconName; tip: string }> = [
+  { event: 'annotate:undo', icon: 'undo', tip: 'Undo' },
+  { event: 'annotate:panel', icon: 'panel', tip: 'Review session' },
+  { event: 'annotate:minimize', icon: 'minimize', tip: 'Minimize — session keeps running' },
 ]
 
 // Terminal actions (end / export the session). Isolated behind a divider so a
 // stray click can't fire publish/discard while reaching for a tool.
-const TERMINAL_ACTIONS: ReadonlyArray<{ event: string; label: string; tip: string }> = [
-  { event: 'annotate:publish', label: '📤', tip: 'Export feedback (all pages)' },
-  { event: 'annotate:discard', label: '🗑', tip: 'Discard session' },
+const TERMINAL_ACTIONS: ReadonlyArray<{ event: string; icon: IconName; tip: string }> = [
+  { event: 'annotate:publish', icon: 'publish', tip: 'Export feedback (all pages)' },
+  { event: 'annotate:discard', icon: 'discard', tip: 'Discard session' },
 ]
 
 export function buildToolbar(overlay: Overlay): HTMLElement {
@@ -50,19 +51,33 @@ export function buildToolbar(overlay: Overlay): HTMLElement {
   bar.className = 'annotate-toolbar'
   bar.dataset['mode'] = overlay.mode
 
-  // Mode toggles
-  for (const { mode, label, tip } of MODES) {
-    const btn = makeButton(label, tip)
+  // Brand mark (non-interactive identity anchor).
+  const brand = document.createElement('div')
+  brand.className = 'annotate-brand'
+  brand.setAttribute('aria-hidden', 'true')
+  brand.innerHTML = icon('brand', { size: 18 })
+  bar.appendChild(brand)
+
+  // Mode group with a sliding active-indicator behind the current mode.
+  const modes = document.createElement('div')
+  modes.className = 'annotate-modes'
+  const indicator = document.createElement('div')
+  indicator.className = 'annotate-mode-indicator'
+  indicator.setAttribute('aria-hidden', 'true')
+  modes.appendChild(indicator)
+  for (const { mode, icon: ic, tip } of MODES) {
+    const btn = makeIconButton(ic, tip)
     btn.dataset['mode'] = mode
     btn.addEventListener('click', () => overlay.setMode(mode))
-    bar.appendChild(btn)
+    modes.appendChild(btn)
   }
+  bar.appendChild(modes)
 
   // Shape-tool palette (visible only in draw mode via CSS on [data-mode]).
   const tools = document.createElement('div')
   tools.className = 'annotate-tools'
-  for (const { tool, label, tip } of TOOLS) {
-    const btn = makeButton(label, tip)
+  for (const { tool, icon: ic, tip } of TOOLS) {
+    const btn = makeIconButton(ic, tip)
     btn.classList.add('annotate-tool')
     btn.dataset['tool'] = tool
     if (tool === overlay.tool) btn.dataset['active'] = ''
@@ -81,8 +96,8 @@ export function buildToolbar(overlay: Overlay): HTMLElement {
   // Color swatches (visible only in draw mode via CSS on [data-mode])
   const swatches = document.createElement('div')
   swatches.className = 'annotate-swatches'
-  for (const color of COLORS) {
-    const swatch = makeButton('', COLOR_TIPS[color] ?? color)
+  for (const { value: color } of DRAW_COLORS) {
+    const swatch = makeButton(COLOR_TIPS[color] ?? color)
     swatch.className = 'annotate-swatch'
     swatch.dataset['color'] = color
     swatch.style.background = color
@@ -100,8 +115,8 @@ export function buildToolbar(overlay: Overlay): HTMLElement {
   bar.appendChild(separator())
 
   // Action buttons — dispatch CustomEvents on the host element
-  const addAction = ({ event, label, tip }: { event: string; label: string; tip: string }): void => {
-    const btn = makeButton(label, tip)
+  const addAction = ({ event, icon: ic, tip }: { event: string; icon: IconName; tip: string }): void => {
+    const btn = makeIconButton(ic, tip)
     btn.dataset['action'] = event
     btn.addEventListener('click', () => {
       overlay.hostEl.dispatchEvent(new CustomEvent(event))
@@ -110,11 +125,21 @@ export function buildToolbar(overlay: Overlay): HTMLElement {
   }
   for (const action of ACTIONS) addAction(action)
 
+  // Theme toggle (sun/moon swapped via CSS on the host's data-theme).
+  const theme = makeButton('Theme')
+  theme.classList.add('annotate-theme-toggle')
+  theme.dataset['action'] = 'annotate:theme'
+  theme.append(iconEl('sun', { className: 'an-ico-sun' }), iconEl('moon', { className: 'an-ico-moon' }))
+  theme.addEventListener('click', () => {
+    overlay.hostEl.dispatchEvent(new CustomEvent('annotate:theme'))
+  })
+  bar.appendChild(theme)
+
   // Divider then the isolated terminal (publish / discard) group.
   bar.appendChild(separator())
   for (const action of TERMINAL_ACTIONS) addAction(action)
 
-  // Status / annotation counter — later tasks update `.annotate-status`
+  // Status / annotation counter — updated by content/index.ts
   const status = document.createElement('span')
   status.className = 'annotate-status'
   bar.appendChild(status)
@@ -122,13 +147,18 @@ export function buildToolbar(overlay: Overlay): HTMLElement {
   return bar
 }
 
-function makeButton(label: string, tip: string): HTMLButtonElement {
+function makeButton(tip: string): HTMLButtonElement {
   const btn = document.createElement('button')
   btn.type = 'button'
-  btn.textContent = label
   // Pure-CSS tooltip (see OVERLAY_CSS [data-tip]::after); aria-label for a11y.
   btn.dataset['tip'] = tip
   btn.setAttribute('aria-label', tip)
+  return btn
+}
+
+function makeIconButton(name: IconName, tip: string): HTMLButtonElement {
+  const btn = makeButton(tip)
+  btn.innerHTML = icon(name)
   return btn
 }
 

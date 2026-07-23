@@ -6,6 +6,8 @@
 // Not unit-tested (assembly only); structural correctness is enforced by
 // typecheck + build, real-browser behavior by the E2E task.
 import type { BBox, MsgResponse, DrawTool } from '../shared/types'
+import { loadTheme, saveTheme } from '../shared/config'
+import type { ThemePref } from '../shared/theme'
 import { mountOverlay, type Mode } from './overlay'
 import { PageSession } from './page-session'
 import { DrawController } from './modes/draw'
@@ -14,6 +16,7 @@ import { TextController } from './modes/text'
 import { createPanel, type Panel, type JumpKind } from './panel'
 import { createDebouncer } from './lib/debounce'
 import { UndoStack, undoFlashLabel, type UndoKind } from './lib/undo-stack'
+import { icon } from './icons'
 
 // Entry point. The CRXJS content-script loader calls this exported `onExecute`
 // on EVERY chrome.scripting.executeScript into a tab — including a re-injection
@@ -83,7 +86,7 @@ async function main(): Promise<void> {
   }
 
   // --- auto-snapshot (v1.2) -------------------------------------------------
-  // Manual 📸 becomes an override: after ANY annotation mutation on the current
+  // Manual re-snapshot becomes an override: after ANY annotation mutation on the current
   // page we schedule a silent auto-capture 1500ms after the LAST mutation. This
   // removes the "forgot to snapshot" foot-gun the manual-only flow had.
   const AUTO_CAPTURE_MS = 1500
@@ -104,7 +107,7 @@ async function main(): Promise<void> {
         pageId: ps.page.page_id,
       })) as MsgResponse | undefined
       if (res && res.ok === false) return
-      if (opts?.flash) flashStatus('📸 auto-saved')
+      if (opts?.flash) flashStatus('Auto-saved')
     } catch {
       // Best-effort — swallow; a later mutation (or publish) retries.
     }
@@ -162,6 +165,26 @@ async function main(): Promise<void> {
   })
   layer.appendChild(textSurface)
 
+  // --- errors_in_last_10s (v1.6) --------------------------------------------
+  // The MAIN-world collector dispatches a window CustomEvent ({ ts, kind }) per
+  // ring-buffer entry. Keep a rolling window of arrival times for error-kind
+  // entries (warnings excluded) so committed notes can be stamped with how many
+  // errors fired in the 10s before the user wrote them. Listener removed in
+  // teardown; missing collector simply means the count stays 0.
+  const ERROR_WINDOW_MS = 10_000
+  const recentErrorTimes: number[] = []
+  const onCollectorEntry = (ev: Event): void => {
+    const detail = (ev as CustomEvent).detail as { kind?: string } | undefined
+    if (!detail || detail.kind === 'console.warn') return
+    recentErrorTimes.push(Date.now())
+    if (recentErrorTimes.length > 100) recentErrorTimes.shift()
+  }
+  window.addEventListener('__annotate_collector_entry', onCollectorEntry)
+  const errorsInLast10s = (): number => {
+    const cutoff = Date.now() - ERROR_WINDOW_MS
+    return recentErrorTimes.filter((t) => t >= cutoff).length
+  }
+
   // --- last-annotation undo (v1.5) -----------------------------------------
   // Per-page stack of creation events. Pushed only from the deps below that add a
   // NEW annotation (fresh pins, committed notes incl. the auto-note cadence,
@@ -216,6 +239,9 @@ async function main(): Promise<void> {
   const textController = new TextController({
     getNotes: () => ps.page.notes,
     addNote: (n) => {
+      // Central creation site (floating, element-attached, pin→note cadence all
+      // land here): stamp the error count observed in the 10s before commit.
+      n.errors_in_last_10s = errorsInLast10s()
       ps.addNote(n)
       undoStack.push({ kind: 'note', id: n.id })
       onAnnotationMutation()
@@ -278,25 +304,13 @@ async function main(): Promise<void> {
   // HIDE_CHROME handler below) since the annotation layer itself is NOT hidden.
   const selDelBtn = document.createElement('button')
   selDelBtn.type = 'button'
-  selDelBtn.textContent = '×'
+  selDelBtn.className = 'annotate-sel-delete'
   selDelBtn.setAttribute('aria-label', 'Delete selection')
-  Object.assign(selDelBtn.style, {
-    position: 'absolute',
-    display: 'none',
-    width: '22px',
-    height: '22px',
-    padding: '0',
-    borderRadius: '50%',
-    border: 'none',
-    background: '#1a73e8',
-    color: '#fff',
-    font: "16px/22px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
-    textAlign: 'center',
-    cursor: 'pointer',
-    pointerEvents: 'auto',
-    zIndex: '2147483646',
-    boxShadow: '0 1px 4px rgba(0, 0, 0, 0.4)',
-  })
+  selDelBtn.innerHTML = icon('x', { size: 14 })
+  // Appearance (gradient tile, focus ring) is tokenized in OVERLAY_CSS; only the
+  // document-space position is set imperatively (onSelectionChange). Hidden until
+  // a shape is selected.
+  selDelBtn.style.display = 'none'
   layer.appendChild(selDelBtn)
 
   const onSelDelClick = (e: MouseEvent): void => {
@@ -311,7 +325,7 @@ async function main(): Promise<void> {
       selDelBtn.style.display = 'none'
       return
     }
-    selDelBtn.style.display = 'block'
+    selDelBtn.style.display = 'flex'
     selDelBtn.style.left = `${bbox.x + bbox.w - 4}px`
     selDelBtn.style.top = `${bbox.y - 18}px`
   })
@@ -369,9 +383,9 @@ async function main(): Promise<void> {
       top: `${bbox.y - 4}px`,
       width: `${bbox.w + 8}px`,
       height: `${bbox.h + 8}px`,
-      border: '2px solid #4463f0',
-      borderRadius: '6px',
-      boxShadow: '0 0 0 4px rgba(68, 99, 240, 0.25)',
+      border: '2px solid var(--an-accent)',
+      borderRadius: 'var(--an-r-md)',
+      boxShadow: '0 0 0 4px rgba(var(--an-accent-rgb), 0.25)',
       pointerEvents: 'none',
       zIndex: '2147483645',
     })
@@ -452,6 +466,15 @@ async function main(): Promise<void> {
     if (tool) drawController.setTool(tool)
   }
   overlay.hostEl.addEventListener('annotate:tool', onTool)
+
+  // --- theme toggle (toolbar sun/moon) -------------------------------------
+  const onThemeToggle = (): void => {
+    const cur = overlay.hostEl.getAttribute('data-theme') === 'dark' ? 'dark' : 'light'
+    const next: ThemePref = cur === 'dark' ? 'light' : 'dark'
+    overlay.setTheme(next)
+    void saveTheme(next).catch(() => {})
+  }
+  overlay.hostEl.addEventListener('annotate:theme', onThemeToggle)
 
   const onMinimize = (): void => {
     // Minimize is a real pause: drop to browse first so the page is fully
@@ -574,8 +597,8 @@ async function main(): Promise<void> {
           flashStatus(`Snapshot failed: ${res.error}`)
           return
         }
-        flashStatus('re-snapshotted ✓')
-        // Refresh the panel so the current page's "✓ captured" marker updates.
+        flashStatus('Re-snapshotted')
+        // Refresh the panel so the current page's "captured" marker updates.
         if (panel && panel.isOpen) panel.refresh()
       } catch (err) {
         flashStatus('Snapshot failed')
@@ -604,7 +627,7 @@ async function main(): Promise<void> {
           flashStatus(`Publish failed: ${res.error}`)
           return
         }
-        flashStatus('Published ✓ — bundle downloaded')
+        flashStatus('Published — bundle downloaded')
         // Session is deleted by the background on success; tear down the overlay.
         // (The background excludes this sender tab from its SESSION_ENDED
         // broadcast, so we keep the flash + delay and end the session ourselves.)
@@ -637,41 +660,17 @@ async function main(): Promise<void> {
   function confirmOnToolbar(message: string, confirmLabel: string): Promise<boolean> {
     return new Promise((resolve) => {
       const bar = document.createElement('div')
-      Object.assign(bar.style, {
-        position: 'fixed',
-        top: '56px',
-        left: '50%',
-        transform: 'translateX(-50%)',
-        zIndex: '2147483647',
-        display: 'flex',
-        alignItems: 'center',
-        gap: '8px',
-        padding: '8px 12px',
-        borderRadius: '10px',
-        background: 'rgba(24, 24, 28, 0.96)',
-        color: '#e8e8ec',
-        font: "13px/1.2 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
-        boxShadow: '0 4px 16px rgba(0, 0, 0, 0.35)',
-      })
+      bar.className = 'annotate-confirm'
       const msg = document.createElement('span')
       msg.textContent = message
       const yes = document.createElement('button')
       yes.type = 'button'
+      yes.className = 'annotate-confirm-yes'
       yes.textContent = confirmLabel
       const no = document.createElement('button')
       no.type = 'button'
+      no.className = 'annotate-confirm-cancel'
       no.textContent = 'Cancel'
-      for (const b of [yes, no]) {
-        Object.assign(b.style, {
-          cursor: 'pointer',
-          border: 'none',
-          borderRadius: '6px',
-          padding: '5px 10px',
-          font: 'inherit',
-        })
-      }
-      Object.assign(yes.style, { background: '#4463f0', color: '#fff' })
-      Object.assign(no.style, { background: 'rgba(255, 255, 255, 0.12)', color: '#e8e8ec' })
       const done = (v: boolean): void => {
         bar.remove()
         resolve(v)
@@ -823,6 +822,7 @@ async function main(): Promise<void> {
     textSurface.removeEventListener('click', onTextSurfaceClick)
     selDelBtn.removeEventListener('click', onSelDelClick)
     window.removeEventListener('keydown', onKeyDown, true)
+    window.removeEventListener('__annotate_collector_entry', onCollectorEntry)
     overlay.hostEl.removeEventListener('annotate:panel', onPanel)
     overlay.hostEl.removeEventListener('annotate:tool', onTool)
     overlay.hostEl.removeEventListener('annotate:minimize', onMinimize)

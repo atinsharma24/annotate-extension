@@ -4,14 +4,18 @@ import {
   uploadScreenshots,
   performSubmit,
   guardSession,
+  assertValidProjectId,
   prepareScreenshot,
   SubmitGuardError,
   MAX_PAGES,
+  MAX_BUNDLE_BYTES,
+  MAX_BUNDLE_JSON_CHARS,
   type SubmitApi,
 } from '../../src/background/submit'
+import { prunEmptyPages, backfillEnvironments } from '../../src/background/util'
 import { ApiError } from '../../src/shared/api'
 import type { ScreenshotUpload } from '../../src/shared/export'
-import type { Session, PageEntry } from '../../src/shared/types'
+import type { EnvConfig, Session, PageEntry } from '../../src/shared/types'
 
 const PNG = 'data:image/png;base64,aGVsbG8=' // "hello"
 
@@ -164,10 +168,17 @@ describe('uploadScreenshots', () => {
 })
 
 describe('performSubmit', () => {
-  it('submits a v1.3 bundle with renumbered pages and upload refs', async () => {
+  it('submits a v1.3 bundle with renumbered pages, upload refs, and v1.6 context', async () => {
     const api = fakeApi()
     const result = await performSubmit(
-      makeSession([makePage('pxyz-1')]),
+      makeSession([
+        makePage('pxyz-1', {
+          build: { sha: 'a3f9c21deadbeef', source: 'meta' },
+          environment: 'local',
+          console_log: [{ ts: 't', kind: 'console.error', message: 'boom' }],
+          notes: [{ id: 'N1', attached_to: null, text: 'note', errors_in_last_10s: 2 }],
+        }),
+      ]),
       'proj1',
       CREDS,
       {},
@@ -177,7 +188,17 @@ describe('performSubmit', () => {
     expect(result.bugs![0]!.id).toBe('b1')
     const payload = (api.submitIntake as ReturnType<typeof vi.fn>).mock.calls[0]![1] as {
       projectId: string
-      bundle: { schema_version: string; pages: { page_id: string; screenshot: unknown }[] }
+      bundle: {
+        schema_version: string
+        pages: {
+          page_id: string
+          screenshot: unknown
+          build?: { sha: string | null; source: string | null }
+          environment?: string
+          console_log?: { kind: string; message: string }[]
+          notes: { id: string; errors_in_last_10s?: number }[]
+        }[]
+      }
     }
     expect(payload.projectId).toBe('proj1')
     expect(payload.bundle.schema_version).toBe('1.3')
@@ -186,7 +207,32 @@ describe('performSubmit', () => {
       file_key: 'uploads/u/pxyz-1.png',
       url: expect.stringContaining('pxyz-1.png'),
     })
+    // v1.6 per-page context rides along on the submit path (SubmissionPage
+    // spreads ...p, so PageEntry's context fields flow through unchanged).
+    expect(payload.bundle.pages[0]!.build).toEqual({ sha: 'a3f9c21deadbeef', source: 'meta' })
+    expect(payload.bundle.pages[0]!.environment).toBe('local') // page-tier, distinct from session env
+    expect(payload.bundle.pages[0]!.console_log).toEqual([{ ts: 't', kind: 'console.error', message: 'boom' }])
+    expect(payload.bundle.pages[0]!.notes[0]!.errors_in_last_10s).toBe(2)
     expect(JSON.stringify(payload.bundle)).not.toContain('base64,aGVsbG8') // no inline pixels in the R2 path
+  })
+
+  it('submits a legacy page (no context keys) cleanly — emits absent keys, not nulls', async () => {
+    const api = fakeApi()
+    // A pre-v1.6 page: build/environment/console_log omitted entirely. The submit
+    // path spreads ...p and does NOT null-default (unlike buildAnnotationsJson),
+    // so these keys are ABSENT on the wire — the Orbiter validator accepts absent.
+    await performSubmit(makeSession([makePage('pxyz-1')]), 'proj1', CREDS, {}, api)
+    const payload = (api.submitIntake as ReturnType<typeof vi.fn>).mock.calls[0]![1] as {
+      bundle: { pages: Record<string, unknown>[] }
+    }
+    const page = payload.bundle.pages[0]!
+    expect(page.screenshot).toEqual({
+      file_key: 'uploads/u/pxyz-1.png',
+      url: expect.stringContaining('pxyz-1.png'),
+    })
+    expect('build' in page).toBe(false)
+    expect('environment' in page).toBe(false)
+    expect('console_log' in page).toBe(false)
   })
 
   it('rejects an oversized bundle before uploading OR POSTing (no orphaned R2 objects)', async () => {
@@ -205,6 +251,83 @@ describe('performSubmit', () => {
     expect(api.requestUpload).not.toHaveBeenCalled()
     expect(api.putScreenshot).not.toHaveBeenCalled()
     expect(api.submitIntake).not.toHaveBeenCalled()
+  })
+
+  it('rejects a multibyte bundle under the char cap but over the BYTE cap (real Vercel boundary)', async () => {
+    const api = fakeApi()
+    // ~1.4M '€' chars ≈ 4.2M UTF-8 bytes: comfortably under MAX_BUNDLE_JSON_CHARS
+    // (a UTF-16 char count) yet over MAX_BUNDLE_BYTES (the actual wire boundary),
+    // so the old char guard would have shipped it into a silent 413.
+    const multibyteNote = '€'.repeat(1_400_000)
+    const session = makeSession([
+      makePage('p1', { notes: [{ id: 'N1', attached_to: null, text: multibyteNote }] }),
+    ])
+    expect(JSON.stringify(session).length).toBeLessThan(MAX_BUNDLE_JSON_CHARS)
+    expect(new TextEncoder().encode(JSON.stringify(session)).length).toBeGreaterThan(MAX_BUNDLE_BYTES)
+    await expect(performSubmit(session, 'proj1', CREDS, {}, api)).rejects.toThrow(SubmitGuardError)
+    expect(api.requestUpload).not.toHaveBeenCalled()
+    expect(api.submitIntake).not.toHaveBeenCalled()
+  })
+})
+
+// Guards the background submit/outbox path (handleSubmit): a notes-only page is
+// never captured, so the capture path never classifies its environment. The
+// handler backfills it before performSubmit AND before queueing to the outbox —
+// mirror that exact preparation (prunEmptyPages → backfillEnvironments) here and
+// assert the URL-derived environment reaches the submit bundle. Without the
+// backfill the key is absent, which is the regression this locks down.
+describe('submit path backfills environment for never-captured pages', () => {
+  const cfg: EnvConfig = { staging: [], production: [] }
+
+  function notesOnlySession(): Session {
+    // screenshot:null (never captured) + no `environment` key (capture never ran).
+    return makeSession([
+      makePage('p1', {
+        url: 'http://localhost:3000/checkout',
+        screenshot: null,
+        notes: [{ id: 'N1', attached_to: null, text: 'checkout button does nothing' }],
+      }),
+    ])
+  }
+
+  function bundlePages(api: SubmitApi): { environment?: string }[] {
+    const payload = (api.submitIntake as ReturnType<typeof vi.fn>).mock.calls[0]![1] as {
+      bundle: { pages: { environment?: string }[] }
+    }
+    return payload.bundle.pages
+  }
+
+  it('classifies a notes-only page from its URL before submitting', async () => {
+    const api = fakeApi()
+    const ready = backfillEnvironments(prunEmptyPages(notesOnlySession()), cfg)
+    await performSubmit(ready, 'proj1', CREDS, {}, api)
+    expect(bundlePages(api)[0]!.environment).toBe('local')
+  })
+
+  it('without the backfill the environment key would be absent (the fixed bug)', async () => {
+    const api = fakeApi()
+    // The un-backfilled snapshot — what the pre-fix handler shipped.
+    await performSubmit(prunEmptyPages(notesOnlySession()), 'proj1', CREDS, {}, api)
+    expect('environment' in bundlePages(api)[0]!).toBe(false)
+  })
+})
+
+describe('assertValidProjectId', () => {
+  it('accepts a 24-hex ObjectId (the popup picker supplies these)', () => {
+    expect(() => assertValidProjectId('a1b2c3d4e5f6a1b2c3d4e5f6')).not.toThrow()
+    expect(() => assertValidProjectId('A1B2C3D4E5F6A1B2C3D4E5F6')).not.toThrow()
+  })
+
+  it('rejects a missing/malformed id with a non-retryable guard error', () => {
+    for (const bad of [
+      '', // no explicit pick
+      'proj1', // too short
+      'a1b2c3d4e5f6a1b2c3d4e5f', // 23 chars
+      'a1b2c3d4e5f6a1b2c3d4e5f6a', // 25 chars
+      'g1b2c3d4e5f6a1b2c3d4e5f6', // non-hex
+    ]) {
+      expect(() => assertValidProjectId(bad)).toThrow(SubmitGuardError)
+    }
   })
 })
 

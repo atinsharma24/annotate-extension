@@ -122,13 +122,17 @@ test('submit delivers a v1.3 bundle to Orbiter; a failed submit queues and retri
 
     const popup = await ctx.newPage()
     await popup.goto(`chrome-extension://${extensionId}/src/popup/index.html`)
+    // Per-send picker: pick the destination project (there is no silent default),
+    // which is what enables the Send button.
+    const picker = popup.locator('select.an-project')
+    await expect(picker).toBeEnabled({ timeout: 15_000 })
+    await picker.selectOption(CONFIG.projectId)
     const submitBtn = popup.getByRole('button', { name: /Send to Orbiter/ })
-    await expect(submitBtn).toBeVisible()
-    await expect(submitBtn).toContainText('E2E Project')
+    await expect(submitBtn).toBeEnabled()
     await submitBtn.click()
     // The button's accessible name changes with its label — re-locate by the new text.
     await expect(
-      popup.getByRole('button', { name: /Submitted ✓ — bug #000001/ }),
+      popup.getByRole('button', { name: /Submitted — bug #000001/ }),
     ).toBeVisible({ timeout: 15_000 })
 
     const state = await stubState()
@@ -139,7 +143,7 @@ test('submit delivers a v1.3 bundle to Orbiter; a failed submit queues and retri
     expect(projectId).toBe(CONFIG.projectId)
     expect(bundle.schema_version).toBe('1.3')
     expect(bundle.environment?.user_agent).toContain('Mozilla')
-    expect(bundle.environment?.extension_version).toBe('0.2.0')
+    expect(bundle.environment?.extension_version).toBe('0.3.0')
 
     const first = bundle.pages[0]!
     expect(first.page_id).toBe('page-01')
@@ -164,9 +168,13 @@ test('submit delivers a v1.3 bundle to Orbiter; a failed submit queues and retri
     await annotateFixture(ctx, sw, page)
     const popup2 = await ctx.newPage()
     await popup2.goto(`chrome-extension://${extensionId}/src/popup/index.html`)
+    const picker2 = popup2.locator('select.an-project')
+    await expect(picker2).toBeEnabled({ timeout: 15_000 })
+    await picker2.selectOption(CONFIG.projectId)
     const submitBtn2 = popup2.getByRole('button', { name: /Send to Orbiter/ })
+    await expect(submitBtn2).toBeEnabled()
     await submitBtn2.click()
-    await expect(popup2.getByRole('button', { name: /Queued ✓/ })).toBeVisible({ timeout: 15_000 })
+    await expect(popup2.getByRole('button', { name: /Queued/ })).toBeVisible({ timeout: 15_000 })
 
     const queued = await sw.evaluate(async () => {
       const { outbox } = await chrome.storage.local.get('outbox')
@@ -211,7 +219,17 @@ test('submit delivers a v1.3 bundle to Orbiter; a failed submit queues and retri
       (globalThis as unknown as { discardForTest: () => Promise<void> }).discardForTest(),
     )
 
-    // Fire the retry through the production path (alarms have a ≥30s floor).
+    // The self-driving heartbeat only retries once the backoff nextAt is due; the
+    // first failure scheduled it ~1min out, so simulate that elapsing, then fire
+    // the retry through the production (isDue-gated) path — alarms have a ≥30s floor.
+    await sw.evaluate(async () => {
+      const { outbox } = await chrome.storage.local.get('outbox')
+      const job = outbox as { nextAt: number | null } | undefined
+      if (job) {
+        job.nextAt = Date.now() - 1
+        await chrome.storage.local.set({ outbox: job })
+      }
+    })
     await sw.evaluate(() =>
       (globalThis as unknown as { retryOutboxNow: () => Promise<void> }).retryOutboxNow(),
     )

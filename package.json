@@ -1,6 +1,6 @@
 {
   "name": "annotate",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Turn visual UI feedback into structured, AI-readable bundles.",
   "private": true,
   "type": "module",
@@ -10,9 +10,10 @@
     "build:e2e": "VITE_E2E=1 vite build --outDir dist-e2e",
     "test": "vitest run --passWithNoTests",
     "test:e2e": "npm run build:e2e && playwright test",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "package": "npm run build && node scripts/package.mjs"
   },
-  "license": "ISC",
+  "license": "UNLICENSED",
   "devDependencies": {
     "@crxjs/vite-plugin": "^2.7.1",
     "@playwright/test": "^1.61.1",

@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import {
   ApiError,
   fetchProjects,
+  kindForStatus,
   requestUpload,
   putScreenshot,
   submitIntake,
@@ -48,6 +49,7 @@ describe('request plumbing (via submitIntake)', () => {
     [401, 'auth', false],
     [403, 'forbidden', false],
     [400, 'validation', false],
+    [413, 'too-large', false],
     [409, 'conflict', false],
     [429, 'rate-limited', true],
     [500, 'server', true],
@@ -58,6 +60,43 @@ describe('request plumbing (via submitIntake)', () => {
     expect((err as ApiError).kind).toBe(kind)
     expect((err as ApiError).retryable).toBe(retryable)
     expect((err as ApiError).message).toBe('nope')
+  })
+
+  it('folds error.details into the surfaced message (real reason survives)', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse(400, {
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: 'Validation failed', details: 'points exceeds 10000' },
+      }),
+    )
+    const err = await submitIntake(CREDS, { projectId: 'p1', bundle: {} }).catch((e: unknown) => e)
+    expect((err as ApiError).kind).toBe('validation')
+    expect((err as ApiError).message).toContain('Validation failed')
+    expect((err as ApiError).message).toContain('points exceeds 10000')
+  })
+
+  it('maps a platform 413 with no JSON envelope to too-large (Vercel body limit)', async () => {
+    fetchMock.mockResolvedValue(new Response('<html>Request Entity Too Large</html>', { status: 413 }))
+    const err = await submitIntake(CREDS, { projectId: 'p1', bundle: {} }).catch((e: unknown) => e)
+    expect((err as ApiError).kind).toBe('too-large')
+    expect((err as ApiError).retryable).toBe(false)
+    expect((err as ApiError).message).toContain('413')
+  })
+})
+
+describe('kindForStatus', () => {
+  it('maps 413 to too-large, which is non-retryable', () => {
+    expect(kindForStatus(413)).toBe('too-large')
+    expect(new ApiError('too-large', 'x', 413).retryable).toBe(false)
+  })
+
+  it('keeps the existing status → kind mapping', () => {
+    expect(kindForStatus(401)).toBe('auth')
+    expect(kindForStatus(403)).toBe('forbidden')
+    expect(kindForStatus(409)).toBe('conflict')
+    expect(kindForStatus(429)).toBe('rate-limited')
+    expect(kindForStatus(500)).toBe('server')
+    expect(kindForStatus(400)).toBe('validation')
   })
 
   it('maps a rejected fetch to a retryable network error', async () => {

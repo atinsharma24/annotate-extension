@@ -85,12 +85,12 @@ describe('overlay extras (toolbar, events, color, subscriptions)', () => {
     expect(seen).toEqual(['draw', 'text'])
   })
 
-  it('defaults color to #ff3333 and swatches update it', () => {
-    expect(overlay.color).toBe('#ff3333')
-    const swatch = overlay.toolbarEl.querySelector<HTMLButtonElement>('button[data-color="#3355ff"]')
+  it('defaults color to #ef4444 and swatches update it', () => {
+    expect(overlay.color).toBe('#ef4444')
+    const swatch = overlay.toolbarEl.querySelector<HTMLButtonElement>('button[data-color="#3b82f6"]')
     expect(swatch).toBeTruthy()
     swatch!.click()
-    expect(overlay.color).toBe('#3355ff')
+    expect(overlay.color).toBe('#3b82f6')
   })
 
   it.each([
@@ -140,11 +140,13 @@ describe('overlay v1.1 chrome (tooltips, tools, minimize, toast, hint)', () => {
     expect(cap).toBeNull()
   })
 
-  it('publish button is 📤 with tip "Export feedback (all pages)"', () => {
+  it('publish button renders an icon with tip "Export feedback (all pages)"', () => {
     const pub = overlay.toolbarEl.querySelector<HTMLButtonElement>('button[data-action="annotate:publish"]')
     expect(pub).toBeTruthy()
-    expect(pub!.textContent).toBe('📤')
+    // Redrawn line-icon (emoji retired) — the glyph is an inline <svg>.
+    expect(pub!.querySelector('svg')).toBeTruthy()
     expect(pub!.getAttribute('data-tip')).toBe('Export feedback (all pages)')
+    expect(pub!.getAttribute('aria-label')).toBe('Export feedback (all pages)')
   })
 
   it('places a divider before the terminal (publish / discard) group', () => {

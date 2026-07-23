@@ -9,8 +9,10 @@ import {
   markFailure,
   reconcileAlarmWhen,
   isSameJob,
+  isDue,
   BACKOFF_MINUTES,
   MAX_ATTEMPTS,
+  OUTBOX_HEARTBEAT_MINUTES,
   type OutboxJob,
 } from '../../src/background/outbox'
 import type { Session } from '../../src/shared/types'
@@ -100,6 +102,32 @@ describe('reconcileAlarmWhen', () => {
 
   it('fires shortly after now for a queued job with no nextAt', () => {
     expect(reconcileAlarmWhen(job({ nextAt: null }), NOW)).toBe(NOW + 5_000)
+  })
+})
+
+describe('heartbeat retry gating (isDue)', () => {
+  const NOW = 1_000_000
+
+  it('exposes a 1-minute heartbeat period (Chrome packed-production floor)', () => {
+    expect(OUTBOX_HEARTBEAT_MINUTES).toBe(1)
+  })
+
+  it('does NOT fire for a queued job whose nextAt is still in the future (backoff respected)', () => {
+    expect(isDue(job({ nextAt: NOW + 60_000 }), NOW)).toBe(false)
+  })
+
+  it('fires for a queued job whose nextAt has passed', () => {
+    expect(isDue(job({ nextAt: NOW - 1 }), NOW)).toBe(true)
+    expect(isDue(job({ nextAt: NOW }), NOW)).toBe(true)
+  })
+
+  it('fires for a queued job with no nextAt (retry-now)', () => {
+    expect(isDue(job({ nextAt: null }), NOW)).toBe(true)
+  })
+
+  it('never fires for a dead or absent job', () => {
+    expect(isDue(job({ state: 'dead', nextAt: null }), NOW)).toBe(false)
+    expect(isDue(null, NOW)).toBe(false)
   })
 })
 

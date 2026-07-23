@@ -11,6 +11,17 @@ describe('isRestrictedUrl', () => {
     'allows %s', (u) => expect(isRestrictedUrl(u)).toBe(false))
 })
 
+// v1.6 context deps: neutral stubs for tests that don't care about them.
+function contextDeps() {
+  return {
+    getPageContext: vi.fn(async () => ({
+      build: { sha: null, source: null } as { sha: string | null; source: 'meta' | 'window' | null },
+      console_log: [] as never[],
+    })),
+    getEnvironment: vi.fn(async () => 'unknown' as const),
+  }
+}
+
 describe('capturePage', () => {
   it('hides chrome, captures, shows chrome, stamps page entry', async () => {
     const calls: string[] = []
@@ -19,6 +30,7 @@ describe('capturePage', () => {
       captureTab: vi.fn(async () => { calls.push('CAPTURE'); return 'data:image/png;base64,x' }),
       checkSelectors: vi.fn(async () => ({ E1: true, E2: false })),
       now: () => '2026-07-13T15:00:00Z',
+      ...contextDeps(),
     }
     const page = { page_id: 'page-01', screenshot: null, captured_at: null, viewport: null,
       scroll: null, document_size: null,
@@ -45,6 +57,7 @@ describe('capturePage', () => {
       captureTab: vi.fn(async () => 'data:image/png;base64,x'),
       checkSelectors: vi.fn(async () => ({ E1: true })),
       now: () => '2026-07-13T15:00:00Z',
+      ...contextDeps(),
     }
     const page = { page_id: 'page-01', screenshot: null, captured_at: null, viewport: null,
       scroll: null, document_size: null,
@@ -64,6 +77,7 @@ describe('capturePage', () => {
       captureTab: vi.fn(async () => { throw new Error('quota') }),
       checkSelectors: vi.fn(async () => ({})),
       now: () => '',
+      ...contextDeps(),
     }
     const page = { elements: [], drawings: [], notes: [] }
     await expect(capturePage(1, page as never, {
@@ -72,5 +86,75 @@ describe('capturePage', () => {
       documentSize: { width: 0, height: 0 },
     }, deps)).rejects.toThrow()
     expect(deps.sendToTab).toHaveBeenLastCalledWith(1, { kind: 'SHOW_CHROME' })
+  })
+
+  it('stamps build, environment, and console_log from the context deps', async () => {
+    const log = [{ ts: '2026-07-14T00:00:00Z', kind: 'console.error' as const, message: 'boom' }]
+    const deps = {
+      sendToTab: vi.fn(async () => {}),
+      captureTab: vi.fn(async () => 'data:image/png;base64,x'),
+      checkSelectors: vi.fn(async () => ({})),
+      now: () => '2026-07-14T15:00:00Z',
+      getPageContext: vi.fn(async () => ({
+        build: { sha: 'a3f9c21deadbeef', source: 'meta' as const },
+        console_log: log,
+      })),
+      getEnvironment: vi.fn(async () => 'local' as const),
+    }
+    const page = { page_id: 'p1', screenshot: null, captured_at: null, viewport: null,
+      scroll: null, document_size: null,
+      elements: [], drawings: [], notes: [], url: 'http://localhost:3000/', title: 'A',
+      collector_error: 'stale error from an earlier failed capture' }
+    await capturePage(1, page as never, {
+      viewport: { width: 1440, height: 900, dpr: 2 },
+      scroll: { x: 0, y: 640 },
+      documentSize: { width: 1440, height: 4200 },
+    }, deps)
+    const p = page as typeof page & {
+      build?: unknown; environment?: unknown; console_log?: unknown
+      scroll?: unknown; document_size?: unknown
+    }
+    expect(p.build).toEqual({ sha: 'a3f9c21deadbeef', source: 'meta' })
+    expect(p.environment).toBe('local')
+    expect(p.console_log).toEqual(log)
+    // The intake fields (scroll/document_size) are stamped from CaptureInfo in
+    // the same pass as the v1.6 context fields.
+    expect(p.scroll).toEqual({ x: 0, y: 640 })
+    expect(p.document_size).toEqual({ width: 1440, height: 4200 })
+    // A clean context read clears any collector_error left by a prior capture.
+    expect('collector_error' in p).toBe(false)
+    expect(deps.getEnvironment).toHaveBeenCalledWith('http://localhost:3000/')
+  })
+
+  it('records nulls + collector_error (and still completes) when context deps fail', async () => {
+    const deps = {
+      sendToTab: vi.fn(async () => {}),
+      captureTab: vi.fn(async () => 'data:image/png;base64,x'),
+      checkSelectors: vi.fn(async () => ({})),
+      now: () => '2026-07-14T15:00:00Z',
+      getPageContext: vi.fn(async () => { throw new Error('CSP blocked') }),
+      getEnvironment: vi.fn(async () => { throw new Error('storage gone') }),
+    }
+    const page = { page_id: 'p1', screenshot: null, captured_at: null, viewport: null,
+      scroll: null, document_size: null,
+      elements: [], drawings: [], notes: [], url: 'https://a.com/', title: 'A' }
+    await capturePage(1, page as never, {
+      viewport: { width: 1440, height: 900, dpr: 2 },
+      scroll: { x: 0, y: 120 },
+      documentSize: { width: 1440, height: 2000 },
+    }, deps)
+    const p = page as typeof page & {
+      build?: { sha: string | null }; environment?: string
+      console_log?: unknown; collector_error?: string
+      scroll?: unknown; document_size?: unknown
+    }
+    expect(page.screenshot).toBe('data:image/png;base64,x') // capture itself succeeded
+    expect(p.build).toEqual({ sha: null, source: null })
+    expect(p.console_log).toBeNull()
+    expect(p.collector_error).toContain('CSP blocked')
+    expect(p.environment).toBe('unknown')
+    // Context failure never fails capture — the intake fields still land.
+    expect(p.scroll).toEqual({ x: 0, y: 120 })
+    expect(p.document_size).toEqual({ width: 1440, height: 2000 })
   })
 })

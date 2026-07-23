@@ -7,6 +7,7 @@ import {
   describeOutbox,
   describeSubmitSuccess,
   describeSubmitError,
+  canSubmit,
   type StatusData,
   type OutboxInfo,
 } from '../../src/popup/render'
@@ -99,23 +100,40 @@ describe('describeOutbox', () => {
   it('flags a dead-lettered report', () => {
     expect(describeOutbox(queued({ state: 'dead', nextAt: null }), NOW)).toContain('failed to submit')
   })
+
+  it('surfaces the stored lastError on the dead branch so the user learns WHY', () => {
+    const line = describeOutbox(queued({ state: 'dead', nextAt: null, lastError: 'No access to project' }), NOW)
+    expect(line).toContain('No access to project')
+  })
+})
+
+describe('canSubmit', () => {
+  it('is false with no explicit pick (placeholder / loading / empty state)', () => {
+    expect(canSubmit('')).toBe(false)
+    expect(canSubmit(undefined)).toBe(false)
+    expect(canSubmit(null)).toBe(false)
+  })
+
+  it('is true once a project id is selected', () => {
+    expect(canSubmit('a1b2c3d4e5f6a1b2c3d4e5f6')).toBe(true)
+  })
 })
 
 describe('describeSubmitSuccess', () => {
   it('shows the created bug short id', () => {
     expect(
       describeSubmitSuccess({ status: 'submitted', bugs: [{ id: 'abc123def456', title: 'T' }] }),
-    ).toBe('Submitted ✓ — bug #def456')
+    ).toBe('Submitted — bug #def456')
   })
 
   it('handles a submit with no bug detail', () => {
-    expect(describeSubmitSuccess({ status: 'submitted' })).toBe('Submitted ✓')
+    expect(describeSubmitSuccess({ status: 'submitted' })).toBe('Submitted')
   })
 
   it('describes a review-inbox submit', () => {
     expect(
       describeSubmitSuccess({ status: 'submitted', bugs: [], review: true }),
-    ).toBe('Submitted for review ✓')
+    ).toBe('Submitted for review')
   })
 
   it('describes the queued outcome', () => {
@@ -128,12 +146,28 @@ describe('describeSubmitError', () => {
     expect(describeSubmitError('auth:Invalid API key')).toContain('open Options')
   })
 
-  it('maps forbidden errors to project re-pick guidance', () => {
-    expect(describeSubmitError('forbidden:no access')).toContain('re-pick')
+  it('maps forbidden errors to the inline re-pick prompt (not an Options round-trip)', () => {
+    const copy = describeSubmitError('forbidden:no access')
+    expect(copy).toContain('pick another')
+    expect(copy).not.toContain('Options')
   })
 
-  it('unwraps other known kinds to their message', () => {
-    expect(describeSubmitError('validation:bundle too big')).toBe('bundle too big')
+  it('maps too-large to export-as-zip guidance', () => {
+    expect(describeSubmitError('too-large:HTTP 413')).toContain('export it as a zip')
+  })
+
+  it('maps conflict to an already-submitted note', () => {
+    expect(describeSubmitError('conflict:duplicate')).toBe('Already submitted.')
+  })
+
+  it('gives actionable validation copy with the plumbed reason appended', () => {
+    const copy = describeSubmitError('validation:points exceeds 10000')
+    expect(copy).toContain('Export it as a zip')
+    expect(copy).toContain('points exceeds 10000')
+  })
+
+  it('gives actionable validation copy even with no detail', () => {
+    expect(describeSubmitError('validation:')).toContain('Export it as a zip')
   })
 
   it('passes unknown errors through unchanged', () => {
