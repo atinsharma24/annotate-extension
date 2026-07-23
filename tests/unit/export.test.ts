@@ -1,6 +1,6 @@
 // tests/unit/export.test.ts
 import { describe, it, expect } from 'vitest'
-import { buildAnnotationsJson, buildNotesMd, buildManifest } from '../../src/shared/export'
+import { buildAnnotationsJson, buildNotesMd, buildManifest, buildSubmissionPayload } from '../../src/shared/export'
 import type { Session } from '../../src/shared/types'
 
 const session: Session = {
@@ -191,5 +191,46 @@ describe('export', () => {
         error_count: 0,
       },
     ])
+  })
+})
+
+describe('buildSubmissionPayload (Orbiter submit path)', () => {
+  it('carries per-page context + per-note errors_in_last_10s, with session and page environments coexisting', () => {
+    const s = structuredClone(session)
+    // Page-level context (v1.6): note the page-tier `environment` string is a
+    // DIFFERENT field from the session-level SessionEnvironment object.
+    s.pages[0]!.build = { sha: 'a3f9c21deadbeef42', source: 'meta' }
+    s.pages[0]!.environment = 'local'
+    s.pages[0]!.console_log = [{ ts: 't1', kind: 'console.error', message: 'boom' }]
+    s.pages[0]!.notes[1]!.errors_in_last_10s = 3
+
+    const out = buildSubmissionPayload(s, {
+      'pmxk3f-9a2c': { file_key: 'uploads/u/page-01.png', url: 'https://r2.dev/page-01.png?v=1' },
+    })
+
+    // Renumbered id + R2 screenshot ref (not inline base64).
+    expect(out.schema_version).toBe('1.3')
+    expect(out.pages[0]!.page_id).toBe('page-01')
+    expect(out.pages[0]!.screenshot).toEqual({
+      file_key: 'uploads/u/page-01.png',
+      url: 'https://r2.dev/page-01.png?v=1',
+    })
+    // Per-page context rides along (SubmissionPage spreads ...p).
+    expect(out.pages[0]!.build).toEqual({ sha: 'a3f9c21deadbeef42', source: 'meta' })
+    expect(out.pages[0]!.environment).toBe('local') // page tier
+    expect(out.pages[0]!.console_log).toEqual([{ ts: 't1', kind: 'console.error', message: 'boom' }])
+    expect(out.pages[0]!.notes[1]!.errors_in_last_10s).toBe(3)
+    // The two `environment`s live at two levels without collision: the bundle
+    // top-level carries the SessionEnvironment object.
+    expect(out.environment).toMatchObject({ user_agent: 'Mozilla/5.0 Test' })
+  })
+
+  it('emits absent context keys (not nulls) for a legacy page — the submit path does not null-default', () => {
+    // The base session predates v1.6: build/environment/console_log are absent.
+    const out = buildSubmissionPayload(session, {})
+    const page = out.pages[0]! as unknown as Record<string, unknown>
+    expect('build' in page).toBe(false)
+    expect('environment' in page).toBe(false)
+    expect('console_log' in page).toBe(false)
   })
 })

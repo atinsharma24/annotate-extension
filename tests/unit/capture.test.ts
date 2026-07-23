@@ -102,15 +102,25 @@ describe('capturePage', () => {
       getEnvironment: vi.fn(async () => 'local' as const),
     }
     const page = { page_id: 'p1', screenshot: null, captured_at: null, viewport: null,
+      scroll: null, document_size: null,
       elements: [], drawings: [], notes: [], url: 'http://localhost:3000/', title: 'A',
       collector_error: 'stale error from an earlier failed capture' }
-    await capturePage(1, page as never, { width: 1440, height: 900, dpr: 2 }, deps)
+    await capturePage(1, page as never, {
+      viewport: { width: 1440, height: 900, dpr: 2 },
+      scroll: { x: 0, y: 640 },
+      documentSize: { width: 1440, height: 4200 },
+    }, deps)
     const p = page as typeof page & {
       build?: unknown; environment?: unknown; console_log?: unknown
+      scroll?: unknown; document_size?: unknown
     }
     expect(p.build).toEqual({ sha: 'a3f9c21deadbeef', source: 'meta' })
     expect(p.environment).toBe('local')
     expect(p.console_log).toEqual(log)
+    // The intake fields (scroll/document_size) are stamped from CaptureInfo in
+    // the same pass as the v1.6 context fields.
+    expect(p.scroll).toEqual({ x: 0, y: 640 })
+    expect(p.document_size).toEqual({ width: 1440, height: 4200 })
     // A clean context read clears any collector_error left by a prior capture.
     expect('collector_error' in p).toBe(false)
     expect(deps.getEnvironment).toHaveBeenCalledWith('http://localhost:3000/')
@@ -126,16 +136,25 @@ describe('capturePage', () => {
       getEnvironment: vi.fn(async () => { throw new Error('storage gone') }),
     }
     const page = { page_id: 'p1', screenshot: null, captured_at: null, viewport: null,
+      scroll: null, document_size: null,
       elements: [], drawings: [], notes: [], url: 'https://a.com/', title: 'A' }
-    await capturePage(1, page as never, { width: 1440, height: 900, dpr: 2 }, deps)
+    await capturePage(1, page as never, {
+      viewport: { width: 1440, height: 900, dpr: 2 },
+      scroll: { x: 0, y: 120 },
+      documentSize: { width: 1440, height: 2000 },
+    }, deps)
     const p = page as typeof page & {
       build?: { sha: string | null }; environment?: string
       console_log?: unknown; collector_error?: string
+      scroll?: unknown; document_size?: unknown
     }
     expect(page.screenshot).toBe('data:image/png;base64,x') // capture itself succeeded
     expect(p.build).toEqual({ sha: null, source: null })
     expect(p.console_log).toBeNull()
     expect(p.collector_error).toContain('CSP blocked')
     expect(p.environment).toBe('unknown')
+    // Context failure never fails capture — the intake fields still land.
+    expect(p.scroll).toEqual({ x: 0, y: 120 })
+    expect(p.document_size).toEqual({ width: 1440, height: 2000 })
   })
 })

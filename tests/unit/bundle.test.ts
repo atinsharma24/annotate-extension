@@ -15,6 +15,10 @@ const session: Session = {
     scroll: null, document_size: null,
     screenshot: PNG_1PX, elements: [], drawings: [],
     notes: [{ id: 'N1', attached_to: null, anchor: { x: 1, y: 1 }, text: 'hi' }],
+    // v1.6 context so the manifest page index is exercised end-to-end.
+    build: { sha: 'a3f9c21deadbeef', source: 'meta' },
+    environment: 'local',
+    console_log: [{ ts: 't', kind: 'console.error', message: 'boom' }],
   }],
 }
 
@@ -29,6 +33,17 @@ describe('buildZip', () => {
     expect(ann.schema_version).toBe('1.3')
     expect(ann.pages[0].screenshot).toBe('screenshots/page-01.png')
     expect(files['screenshots/page-01.png']!.length).toBeGreaterThan(50) // decoded png bytes
+
+    // v1.6: the zip is the only place buildManifest is exercised end-to-end.
+    // Downstream agents route on the manifest without parsing annotations.json.
+    const manifest = JSON.parse(strFromU8(files['manifest.json']!))
+    expect(manifest.source).toBe('extension')
+    expect(manifest.pages[0]).toMatchObject({
+      page_id: 'page-01',
+      environment: 'local',
+      build_sha: 'a3f9c21deadbeef',
+    })
+    expect(manifest.pages[0].error_count).toBe(1)
   })
 
   it('omits screenshot file for uncaptured pages', () => {

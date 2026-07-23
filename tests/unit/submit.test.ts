@@ -167,10 +167,17 @@ describe('uploadScreenshots', () => {
 })
 
 describe('performSubmit', () => {
-  it('submits a v1.3 bundle with renumbered pages and upload refs', async () => {
+  it('submits a v1.3 bundle with renumbered pages, upload refs, and v1.6 context', async () => {
     const api = fakeApi()
     const result = await performSubmit(
-      makeSession([makePage('pxyz-1')]),
+      makeSession([
+        makePage('pxyz-1', {
+          build: { sha: 'a3f9c21deadbeef', source: 'meta' },
+          environment: 'local',
+          console_log: [{ ts: 't', kind: 'console.error', message: 'boom' }],
+          notes: [{ id: 'N1', attached_to: null, text: 'note', errors_in_last_10s: 2 }],
+        }),
+      ]),
       'proj1',
       CREDS,
       {},
@@ -180,7 +187,17 @@ describe('performSubmit', () => {
     expect(result.bugs![0]!.id).toBe('b1')
     const payload = (api.submitIntake as ReturnType<typeof vi.fn>).mock.calls[0]![1] as {
       projectId: string
-      bundle: { schema_version: string; pages: { page_id: string; screenshot: unknown }[] }
+      bundle: {
+        schema_version: string
+        pages: {
+          page_id: string
+          screenshot: unknown
+          build?: { sha: string | null; source: string | null }
+          environment?: string
+          console_log?: { kind: string; message: string }[]
+          notes: { id: string; errors_in_last_10s?: number }[]
+        }[]
+      }
     }
     expect(payload.projectId).toBe('proj1')
     expect(payload.bundle.schema_version).toBe('1.3')
@@ -189,7 +206,32 @@ describe('performSubmit', () => {
       file_key: 'uploads/u/pxyz-1.png',
       url: expect.stringContaining('pxyz-1.png'),
     })
+    // v1.6 per-page context rides along on the submit path (SubmissionPage
+    // spreads ...p, so PageEntry's context fields flow through unchanged).
+    expect(payload.bundle.pages[0]!.build).toEqual({ sha: 'a3f9c21deadbeef', source: 'meta' })
+    expect(payload.bundle.pages[0]!.environment).toBe('local') // page-tier, distinct from session env
+    expect(payload.bundle.pages[0]!.console_log).toEqual([{ ts: 't', kind: 'console.error', message: 'boom' }])
+    expect(payload.bundle.pages[0]!.notes[0]!.errors_in_last_10s).toBe(2)
     expect(JSON.stringify(payload.bundle)).not.toContain('base64,aGVsbG8') // no inline pixels in the R2 path
+  })
+
+  it('submits a legacy page (no context keys) cleanly — emits absent keys, not nulls', async () => {
+    const api = fakeApi()
+    // A pre-v1.6 page: build/environment/console_log omitted entirely. The submit
+    // path spreads ...p and does NOT null-default (unlike buildAnnotationsJson),
+    // so these keys are ABSENT on the wire — the Orbiter validator accepts absent.
+    await performSubmit(makeSession([makePage('pxyz-1')]), 'proj1', CREDS, {}, api)
+    const payload = (api.submitIntake as ReturnType<typeof vi.fn>).mock.calls[0]![1] as {
+      bundle: { pages: Record<string, unknown>[] }
+    }
+    const page = payload.bundle.pages[0]!
+    expect(page.screenshot).toEqual({
+      file_key: 'uploads/u/pxyz-1.png',
+      url: expect.stringContaining('pxyz-1.png'),
+    })
+    expect('build' in page).toBe(false)
+    expect('environment' in page).toBe(false)
+    expect('console_log' in page).toBe(false)
   })
 
   it('rejects an oversized bundle before uploading OR POSTing (no orphaned R2 objects)', async () => {
