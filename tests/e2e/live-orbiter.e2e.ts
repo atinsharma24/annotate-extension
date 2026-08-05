@@ -141,8 +141,13 @@ test('LIVE: a real annotation session becomes an Orbiter bug ticket', async () =
     const submitBtn = popup.getByRole('button', { name: /Send to Orbiter/ })
     await expect(submitBtn).toBeEnabled()
     await submitBtn.click()
-    // Real server: dev-mode compile + Mongo writes can take a moment.
-    await expect(popup.getByRole('button', { name: /Submitted — bug #/ })).toBeVisible({
+    // Real server: dev-mode compile + Mongo writes can take a moment. Accept both
+    // server shapes: an enrichment-era server that mints a bug immediately
+    // ("Submitted — bug #…") and a review-inbox server that holds the report for
+    // triage ("Submitted for review"). Orbiter's current pipeline is review-first.
+    await expect(
+      popup.getByRole('button', { name: /Submitted (for review|— bug #)/ }),
+    ).toBeVisible({
       timeout: 60_000,
     })
 
