@@ -78,6 +78,17 @@ function markSuccess(btn: HTMLButtonElement, text: string): void {
   setLabel(btn, text)
 }
 
+/** Show a non-committal PENDING state on a button: swap its leading icon to the
+ *  clock line-icon — deliberately NOT the success check, because a queued report
+ *  has not reached Orbiter yet (the server was unreachable and it now sits in the
+ *  retry outbox). Conflating the two icons is what made a failed send read as a
+ *  confirmed one. */
+function markPending(btn: HTMLButtonElement, text: string): void {
+  const ico = btn.querySelector<HTMLElement>('.an-ico')
+  if (ico) ico.innerHTML = icon('clock', { size: 16 })
+  setLabel(btn, text)
+}
+
 function clear(): void {
   app.replaceChildren()
 }
@@ -350,9 +361,39 @@ async function doSubmit(
   if (!canSubmit(projectId)) return // guarded by the disabled button, belt-and-braces
   button.disabled = true
   setLabel(button, 'Submitting…')
-  const res = await send({ kind: 'SUBMIT', projectId })
+
+  let res: MsgResponse
+  try {
+    res = await send({ kind: 'SUBMIT', projectId })
+  } catch {
+    // chrome.runtime.sendMessage REJECTS (not resolves ok:false) when the service
+    // worker was evicted mid-cycle ("receiving end does not exist"). Without this
+    // catch the button is stranded on "Submitting…" forever with nothing posted.
+    // A round-trip that never completed leaves the live session untouched, so
+    // re-enable Send and let the user retry.
+    setLabel(button, 'Send to Orbiter')
+    button.disabled = false
+    showMessage('Lost contact with the extension — please click Send again.')
+    return
+  }
+
   if (res.ok) {
-    markSuccess(button, describeSubmitSuccess((res.data ?? { status: 'submitted' }) as SubmitOutcomeData))
+    const outcome = (res.data ?? { status: 'submitted' }) as SubmitOutcomeData
+    if (outcome.status === 'queued') {
+      // A queued report is NOT a confirmed submit: Orbiter was unreachable and the
+      // report is now in the retry outbox. Mark it with the clock icon (never the
+      // success check) and DO NOT auto-close — auto-closing on a green check is
+      // exactly what made a failed send indistinguishable from a real one. The
+      // popup stays open showing the honest queued state; reopening surfaces the
+      // full recovery controls (download zip / change project / dismiss).
+      markPending(button, describeSubmitSuccess(outcome))
+      showMessage(
+        'Orbiter was unreachable — your report is queued and will retry automatically. Reopen this popup to download it or change project.',
+        'ok',
+      )
+      return
+    }
+    markSuccess(button, describeSubmitSuccess(outcome))
     setTimeout(() => window.close(), 1800)
     return
   }
