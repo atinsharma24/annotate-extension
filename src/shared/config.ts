@@ -19,6 +19,21 @@ export function normalizeBaseUrl(url: string): string {
 }
 
 /**
+ * The Orbiter this build was packaged for, or '' when it was built outside
+ * Orbiter's packaging step. Only ever a *suggestion* — it seeds the empty
+ * options form so a downloaded extension needs nothing but an API key. A saved
+ * config always wins, so re-pointing the extension at a different Orbiter
+ * survives.
+ *
+ * Guarded with `typeof` because the Vite `define` is absent under vitest (and
+ * in any other non-Vite consumer), where a bare reference would throw.
+ */
+export function getDefaultBaseUrl(): string {
+  if (typeof __DEFAULT_ORBITER_URL__ !== 'string') return ''
+  return normalizeBaseUrl(__DEFAULT_ORBITER_URL__)
+}
+
+/**
  * Load the saved config, or null when absent or structurally unusable (either
  * required credential field missing/empty). Null means "not connected" — the
  * popup falls back to the zip-download flow. The destination project is no

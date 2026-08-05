@@ -1,7 +1,13 @@
 // tests/unit/config.test.ts
 import { describe, it, expect, beforeEach } from 'vitest'
 import { __resetChromeStore } from '../setup'
-import { loadConfig, saveConfig, clearConfig, normalizeBaseUrl } from '../../src/shared/config'
+import {
+  loadConfig,
+  saveConfig,
+  clearConfig,
+  normalizeBaseUrl,
+  getDefaultBaseUrl,
+} from '../../src/shared/config'
 
 // Credentials only — the destination project is now picked per-send in the popup.
 const CONFIG = {
@@ -14,6 +20,24 @@ describe('normalizeBaseUrl', () => {
     expect(normalizeBaseUrl('  https://x.dev///  ')).toBe('https://x.dev')
     expect(normalizeBaseUrl('http://localhost:3000/')).toBe('http://localhost:3000')
     expect(normalizeBaseUrl('http://localhost:3000')).toBe('http://localhost:3000')
+  })
+})
+
+describe('getDefaultBaseUrl', () => {
+  // Vite's `define` does not exist under vitest, so a bare reference to the
+  // global would throw. The guard must degrade to '' instead.
+  it('returns empty when the build-time define is absent', () => {
+    expect(getDefaultBaseUrl()).toBe('')
+  })
+
+  it('normalizes an injected value', () => {
+    const g = globalThis as Record<string, unknown>
+    g.__DEFAULT_ORBITER_URL__ = 'https://orbiter.example.com/'
+    try {
+      expect(getDefaultBaseUrl()).toBe('https://orbiter.example.com')
+    } finally {
+      delete g.__DEFAULT_ORBITER_URL__
+    }
   })
 })
 

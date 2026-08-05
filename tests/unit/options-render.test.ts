@@ -1,6 +1,11 @@
 // tests/unit/options-render.test.ts
 import { describe, it, expect } from 'vitest'
-import { validateInputs, describeConnectionError, describeConnected } from '../../src/options/render'
+import {
+  validateInputs,
+  describeConnectionError,
+  describeConnected,
+  initialFormState,
+} from '../../src/options/render'
 import { ApiError } from '../../src/shared/api'
 
 describe('validateInputs', () => {
@@ -16,6 +21,36 @@ describe('validateInputs', () => {
     [{ apiBaseUrl: 'https://orbiter.dev', apiKey: 'sk-12345' }, 'API keys start with "orbiter_".'],
   ])('rejects %j', (inputs, message) => {
     expect(validateInputs(inputs)).toBe(message)
+  })
+})
+
+describe('initialFormState', () => {
+  const saved = { apiBaseUrl: 'https://saved.example.com', apiKey: 'orbiter_saved' }
+
+  it('seeds the packaged default when nothing is saved', () => {
+    const state = initialFormState(null, 'https://orbiter.example.com')
+    expect(state.apiBaseUrl).toBe('https://orbiter.example.com')
+    expect(state.apiKey).toBe('')
+    expect(state.connected).toBe(false)
+    expect(state.status).toContain('API key')
+  })
+
+  // The whole point of "suggestion, not override": a user who re-pointed the
+  // extension at another Orbiter must not be silently reset by a packaged build.
+  it('prefers a saved config over the packaged default', () => {
+    const state = initialFormState(saved, 'https://orbiter.example.com')
+    expect(state.apiBaseUrl).toBe('https://saved.example.com')
+    expect(state.apiKey).toBe('orbiter_saved')
+    expect(state.connected).toBe(true)
+  })
+
+  it('leaves the form blank when there is neither', () => {
+    expect(initialFormState(null, '')).toEqual({
+      apiBaseUrl: '',
+      apiKey: '',
+      status: '',
+      connected: false,
+    })
   })
 })
 

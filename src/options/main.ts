@@ -13,10 +13,16 @@ import {
   saveTheme,
   loadEnvironments,
   saveEnvironments,
+  getDefaultBaseUrl,
 } from '../shared/config'
 import { icon, type IconName } from '../content/icons'
 import { themeCss, watchDocumentTheme, type ThemePref } from '../shared/theme'
-import { validateInputs, describeConnectionError, describeConnected } from './render'
+import {
+  validateInputs,
+  describeConnectionError,
+  describeConnected,
+  initialFormState,
+} from './render'
 
 // --- Theme bootstrap (single source of truth for the --an-* tokens). ---------
 const themeStyle = document.createElement('style')
@@ -128,7 +134,10 @@ async function save(): Promise<void> {
 
 async function clearAll(): Promise<void> {
   await clearConfig()
-  baseUrlInput.value = ''
+  // Restore the packaged default rather than blanking the field — clearing is
+  // meant to drop the credential, not to make reconnecting to the Orbiter this
+  // build ships for harder than it was on first install.
+  baseUrlInput.value = getDefaultBaseUrl()
   apiKeyInput.value = ''
   showProjects([])
   setStatus('Settings cleared. The popup falls back to zip export.')
@@ -169,10 +178,11 @@ async function init(): Promise<void> {
   envProductionInput.value = env.production
 
   const config = await loadConfig()
-  if (!config) return
-  baseUrlInput.value = config.apiBaseUrl
-  apiKeyInput.value = config.apiKey
-  setStatus('Connected. Test the connection to refresh the available projects.')
+  const initial = initialFormState(config, getDefaultBaseUrl())
+  baseUrlInput.value = initial.apiBaseUrl
+  apiKeyInput.value = initial.apiKey
+  if (initial.status) setStatus(initial.status)
+  if (!initial.connected) return
   setConnState('connected')
   // Re-validate silently so the "N projects available" confirmation + Save gate
   // reflect the current key.

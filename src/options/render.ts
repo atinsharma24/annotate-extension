@@ -18,6 +18,33 @@ export function validateInputs(inputs: FormInputs): string | null {
   return null
 }
 
+/** What the form should show on open, given the saved config and the URL this
+ *  build was packaged for. A saved config always wins — the packaged default
+ *  only seeds a form that has never been filled in, so a user who re-pointed
+ *  the extension at another Orbiter is never silently reset. */
+export function initialFormState(
+  saved: FormInputs | null,
+  defaultBaseUrl: string,
+): { apiBaseUrl: string; apiKey: string; status: string; connected: boolean } {
+  if (saved) {
+    return {
+      apiBaseUrl: saved.apiBaseUrl,
+      apiKey: saved.apiKey,
+      status: 'Connected. Test the connection to refresh the available projects.',
+      connected: true,
+    }
+  }
+  if (defaultBaseUrl) {
+    return {
+      apiBaseUrl: defaultBaseUrl,
+      apiKey: '',
+      status: 'Paste your Orbiter API key to connect — the URL is already set for you.',
+      connected: false,
+    }
+  }
+  return { apiBaseUrl: '', apiKey: '', status: '', connected: false }
+}
+
 export function describeConnectionError(err: unknown): string {
   if (err instanceof ApiError) {
     switch (err.kind) {
