@@ -3,6 +3,7 @@
 // DOM-free so it can be unit-tested in isolation; main.ts owns the (thin) DOM
 // wiring that calls into these.
 import type { MsgResponse } from '../shared/types'
+import { BACKEND_NAME } from '../shared/brand'
 
 /** Mirror of the background's OutboxStatusData (queued/dead Orbiter report). */
 export interface OutboxInfo {
@@ -128,13 +129,13 @@ export function describeSubmitError(error: string): string {
       // Drives the inline re-pick: the picker is still mounted below.
       return "You've lost access to that project — pick another below."
     case 'too-large':
-      return 'This report is too large for Orbiter — export it as a zip instead.'
+      return `This report is too large for ${BACKEND_NAME} — export it as a zip instead.`
     case 'conflict':
       return 'Already submitted.'
     case 'validation': {
       // The real field/size reason is plumbed through api.ts's foldDetails.
       const base =
-        'Orbiter rejected this report — it may be too large or malformed. Export it as a zip instead.'
+        `${BACKEND_NAME} rejected this report — it may be too large or malformed. Export it as a zip instead.`
       return message ? `${base} (${message})` : base
     }
     default:

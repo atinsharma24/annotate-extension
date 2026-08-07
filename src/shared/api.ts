@@ -3,6 +3,8 @@
 // ApiError whose `retryable` flag drives the outbox decision: network / 5xx /
 // 429 are worth retrying, auth / access / validation errors fail fast.
 
+import { BACKEND_NAME } from './brand'
+
 export type ApiErrorKind =
   | 'auth'          // 401 — bad or revoked key
   | 'forbidden'     // 403 — key valid, no access to the project
@@ -82,7 +84,7 @@ async function request<T>(creds: ApiCredentials, path: string, init?: RequestIni
       },
     })
   } catch (err) {
-    throw new ApiError('network', `Cannot reach Orbiter: ${String(err)}`)
+    throw new ApiError('network', `Cannot reach ${BACKEND_NAME}: ${String(err)}`)
   }
 
   let envelope: Envelope<T> | null = null
@@ -95,7 +97,7 @@ async function request<T>(creds: ApiCredentials, path: string, init?: RequestIni
   if (!res.ok || !envelope?.success) {
     // A platform 413 (Vercel body limit) arrives with no envelope; status alone
     // maps it to 'too-large' so the popup can still say "export as zip".
-    const base = envelope?.error?.message ?? `Orbiter returned HTTP ${res.status}`
+    const base = envelope?.error?.message ?? `${BACKEND_NAME} returned HTTP ${res.status}`
     throw new ApiError(
       kindForStatus(res.status),
       foldDetails(base, envelope?.error?.details),

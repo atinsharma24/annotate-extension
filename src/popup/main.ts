@@ -10,6 +10,7 @@ import type { ProjectSummary } from '../shared/api'
 import { icon, type IconName } from '../content/icons'
 import { themeCss, watchDocumentTheme } from '../shared/theme'
 import { loadTheme } from '../shared/config'
+import { BACKEND_NAME } from '../shared/brand'
 import {
   stateFromResponse,
   describeOutbox,
@@ -273,7 +274,7 @@ function renderNone(data?: StatusData): void {
 
 /** Subtle path into the options page while Orbiter isn't configured. */
 function appendConnectLink(): void {
-  const link = iconBtn('btn-ghost', 'link', 'Connect to Orbiter…')
+  const link = iconBtn('btn-ghost', 'link', `Connect to ${BACKEND_NAME}…`)
   link.addEventListener('click', () => void chrome.runtime.openOptionsPage())
   app.append(el('div', { className: 'actions' }, [link]))
 }
@@ -304,7 +305,7 @@ function renderActive(data: StatusData): void {
 
   if (data.configured) {
     // Connected: Orbiter submit is the primary exit; zip export demoted.
-    const submit = iconBtn('btn-primary', 'send', 'Send to Orbiter')
+    const submit = iconBtn('btn-primary', 'send', `Send to ${BACKEND_NAME}`)
     if (data.outbox?.present) {
       // A queued/failed report owns the single outbox slot; a new submit would
       // be refused until it's resolved. Disable rather than let the click error
@@ -371,7 +372,7 @@ async function doSubmit(
     // catch the button is stranded on "Submitting…" forever with nothing posted.
     // A round-trip that never completed leaves the live session untouched, so
     // re-enable Send and let the user retry.
-    setLabel(button, 'Send to Orbiter')
+    setLabel(button, `Send to ${BACKEND_NAME}`)
     button.disabled = false
     showMessage('Lost contact with the extension — please click Send again.')
     return
@@ -388,7 +389,7 @@ async function doSubmit(
       // full recovery controls (download zip / change project / dismiss).
       markPending(button, describeSubmitSuccess(outcome))
       showMessage(
-        'Orbiter was unreachable — your report is queued and will retry automatically. Reopen this popup to download it or change project.',
+        `${BACKEND_NAME} was unreachable — your report is queued and will retry automatically. Reopen this popup to download it or change project.`,
         'ok',
       )
       return
@@ -397,7 +398,7 @@ async function doSubmit(
     setTimeout(() => window.close(), 1800)
     return
   }
-  setLabel(button, 'Send to Orbiter')
+  setLabel(button, `Send to ${BACKEND_NAME}`)
   const err = res.error || 'Submit failed.'
   showMessage(describeSubmitError(err))
   if (err.startsWith('forbidden:')) {

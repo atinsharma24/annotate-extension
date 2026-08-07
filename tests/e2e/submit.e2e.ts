@@ -127,7 +127,7 @@ test('submit delivers a v1.3 bundle to Orbiter; a failed submit queues and retri
     const picker = popup.locator('select.an-project')
     await expect(picker).toBeEnabled({ timeout: 15_000 })
     await picker.selectOption(CONFIG.projectId)
-    const submitBtn = popup.getByRole('button', { name: /Send to Orbiter/ })
+    const submitBtn = popup.getByRole('button', { name: /Send to Ordosa/ })
     await expect(submitBtn).toBeEnabled()
     await submitBtn.click()
     // The button's accessible name changes with its label — re-locate by the new text.
@@ -171,7 +171,7 @@ test('submit delivers a v1.3 bundle to Orbiter; a failed submit queues and retri
     const picker2 = popup2.locator('select.an-project')
     await expect(picker2).toBeEnabled({ timeout: 15_000 })
     await picker2.selectOption(CONFIG.projectId)
-    const submitBtn2 = popup2.getByRole('button', { name: /Send to Orbiter/ })
+    const submitBtn2 = popup2.getByRole('button', { name: /Send to Ordosa/ })
     await expect(submitBtn2).toBeEnabled()
     await submitBtn2.click()
     await expect(popup2.getByRole('button', { name: /Queued/ })).toBeVisible({ timeout: 15_000 })
@@ -196,7 +196,7 @@ test('submit delivers a v1.3 bundle to Orbiter; a failed submit queues and retri
     await popup3.goto(`chrome-extension://${extensionId}/src/popup/index.html`)
     // UX: the submit button is disabled while a report is queued, and the
     // queued report's recovery controls are shown instead.
-    await expect(popup3.getByRole('button', { name: /Send to Orbiter/ })).toBeDisabled({ timeout: 15_000 })
+    await expect(popup3.getByRole('button', { name: /Send to Ordosa/ })).toBeDisabled({ timeout: 15_000 })
     await expect(popup3.getByRole('button', { name: /Download as zip/ })).toBeVisible()
     await popup3.close()
     // Defense in depth: handleSubmit itself refuses (even if the button weren't

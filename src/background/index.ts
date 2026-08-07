@@ -17,6 +17,7 @@ import { classifyEnvironment } from '../shared/context'
 import { ApiError, fetchProjects, type ProjectSummary } from '../shared/api'
 import type { ScreenshotUpload } from '../shared/export'
 import type { EnvConfig, Msg, MsgResponse, SessionEnvironment } from '../shared/types'
+import { BACKEND_NAME } from '../shared/brand'
 import { downloadStamp, zipToDataUrl, prunEmptyPages, bytesToBase64, dataUrlToBytes, mergeCaptureIntoSession, backfillEnvironments } from './util'
 import { performSubmit, guardSession, assertValidProjectId } from './submit'
 import {
@@ -622,7 +623,7 @@ function submitErrorMessage(err: unknown): string {
  */
 async function handleSubmit(tabId: number | undefined, projectId: string): Promise<SubmitOutcome> {
   const config = await loadConfig()
-  if (!config) throw new Error('Orbiter is not configured — open the extension options')
+  if (!config) throw new Error(`${BACKEND_NAME} is not configured — open the extension options`)
   // The destination is picked per-send in the popup: reject a missing/malformed
   // id here (before any status flip) so the session stays 'active' and the user
   // re-picks. A local guard, never queued.
@@ -640,7 +641,7 @@ async function handleSubmit(tabId: number | undefined, projectId: string): Promi
   // lost either way.
   if (await loadOutbox()) {
     throw new Error(
-      'A previous report is still waiting to reach Orbiter — retry, dismiss, or download it first, then submit this one.',
+      `A previous report is still waiting to reach ${BACKEND_NAME} — retry, dismiss, or download it first, then submit this one.`,
     )
   }
 
@@ -707,7 +708,7 @@ async function handleSubmit(tabId: number | undefined, projectId: string): Promi
  */
 async function handleFetchProjects(): Promise<ProjectSummary[]> {
   const config = await loadConfig()
-  if (!config) throw new Error('Orbiter is not configured — open the extension options')
+  if (!config) throw new Error(`${BACKEND_NAME} is not configured — open the extension options`)
   return fetchProjects({ apiBaseUrl: config.apiBaseUrl, apiKey: config.apiKey })
 }
 
@@ -747,7 +748,7 @@ async function retryOutbox(): Promise<void> {
   const config = await loadConfig()
   if (!config) {
     if (isSameJob(job, await loadOutbox())) {
-      await saveOutbox({ ...job, state: 'dead', nextAt: null, lastError: 'Orbiter connection removed' })
+      await saveOutbox({ ...job, state: 'dead', nextAt: null, lastError: `${BACKEND_NAME} connection removed` })
       await chrome.alarms.clear(OUTBOX_ALARM) // dead — stop the heartbeat
       badgeDeadLetter()
     }

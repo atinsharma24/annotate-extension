@@ -138,7 +138,7 @@ test('LIVE: a real annotation session becomes an Orbiter bug ticket', async () =
     const picker = popup.locator('select.an-project')
     await expect(picker).toBeEnabled({ timeout: 30_000 })
     await picker.selectOption(LIVE_PROJECT!)
-    const submitBtn = popup.getByRole('button', { name: /Send to Orbiter/ })
+    const submitBtn = popup.getByRole('button', { name: /Send to Ordosa/ })
     await expect(submitBtn).toBeEnabled()
     await submitBtn.click()
     // Real server: dev-mode compile + Mongo writes can take a moment. Accept both
