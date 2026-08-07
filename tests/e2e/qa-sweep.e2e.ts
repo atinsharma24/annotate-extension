@@ -192,7 +192,7 @@ test('QA sweep: popup no-session state (unconfigured)', async () => {
     await popup.screenshot({ path: `${SHOTS}/03-popup-no-session.png` })
     const text = (await popup.locator('body').innerText()).replace(/\s+/g, ' ')
     expect(text).toMatch(/Start annotating this page/i)
-    expect(text).toMatch(/Connect to Orbiter/i)
+    expect(text).toMatch(/Connect to Ordosa/i)
   } finally {
     await ctx.close()
   }
@@ -213,12 +213,12 @@ test('QA sweep: options page client-side validation', async () => {
     const testBtn = opts.getByRole('button', { name: /Test connection/i })
     await expect(testBtn).toBeVisible()
 
-    const urlField = opts.getByLabel(/Orbiter URL/i)
+    const urlField = opts.getByLabel(/Ordosa URL/i)
     const keyField = opts.getByLabel(/API key/i)
 
     await testBtn.click()
     await opts.waitForTimeout(200)
-    expect((await opts.locator('body').innerText()).replace(/\s+/g, ' ')).toMatch(/Enter the Orbiter URL/i)
+    expect((await opts.locator('body').innerText()).replace(/\s+/g, ' ')).toMatch(/Enter the Ordosa URL/i)
 
     await urlField.fill('ftp://x')
     await testBtn.click()

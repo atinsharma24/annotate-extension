@@ -15,7 +15,7 @@ describe('validateInputs', () => {
   })
 
   it.each([
-    [{ apiBaseUrl: '', apiKey: 'orbiter_a' }, 'Enter the Orbiter URL.'],
+    [{ apiBaseUrl: '', apiKey: 'orbiter_a' }, 'Enter the Ordosa URL.'],
     [{ apiBaseUrl: 'orbiter.dev', apiKey: 'orbiter_a' }, 'The URL must start with http:// or https://.'],
     [{ apiBaseUrl: 'https://orbiter.dev', apiKey: '' }, 'Enter your API key.'],
     [{ apiBaseUrl: 'https://orbiter.dev', apiKey: 'sk-12345' }, 'API keys start with "orbiter_".'],

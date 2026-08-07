@@ -2,6 +2,7 @@
 // Pure validation/formatting for the options page, DOM-free for unit testing;
 // main.ts owns the thin DOM wiring (same split as the popup).
 import { ApiError, type ProjectSummary } from '../shared/api'
+import { BACKEND_NAME } from '../shared/brand'
 
 export interface FormInputs {
   apiBaseUrl: string
@@ -11,7 +12,7 @@ export interface FormInputs {
 /** Pre-flight check before hitting the network. Null = inputs look usable. */
 export function validateInputs(inputs: FormInputs): string | null {
   const url = inputs.apiBaseUrl.trim()
-  if (!url) return 'Enter the Orbiter URL.'
+  if (!url) return `Enter the ${BACKEND_NAME} URL.`
   if (!/^https?:\/\//.test(url)) return 'The URL must start with http:// or https://.'
   if (!inputs.apiKey.trim()) return 'Enter your API key.'
   if (!inputs.apiKey.trim().startsWith('orbiter_')) return 'API keys start with "orbiter_".'
@@ -38,7 +39,7 @@ export function initialFormState(
     return {
       apiBaseUrl: defaultBaseUrl,
       apiKey: '',
-      status: 'Paste your Orbiter API key to connect — the URL is already set for you.',
+      status: `Paste your ${BACKEND_NAME} API key to connect — the URL is already set for you.`,
       connected: false,
     }
   }
@@ -51,7 +52,7 @@ export function describeConnectionError(err: unknown): string {
       case 'auth':
         return 'API key rejected — double-check the key.'
       case 'forbidden':
-        return 'This key has no access to Orbiter projects.'
+        return `This key has no access to ${BACKEND_NAME} projects.`
       case 'network':
         return 'Could not reach that URL — check the address and your connection.'
       case 'rate-limited':
