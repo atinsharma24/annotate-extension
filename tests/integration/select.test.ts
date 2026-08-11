@@ -1,5 +1,5 @@
 // tests/integration/select.test.ts
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { SelectController, shouldRetarget } from '../../src/content/modes/select'
 import type { PinnedElement } from '../../src/shared/types'
 
@@ -26,6 +26,42 @@ describe('SelectController', () => {
   it('never pins extension overlay nodes', () => {
     ctl.pinElement(document.querySelector('[data-annotate-root]')!)
     expect(pinned).toHaveLength(0)
+  })
+
+  describe('focusSurface (pointermove) vs. a live text field', () => {
+    // The surface wants keyboard focus so Arrow keys drive the DOM tree walk, and
+    // it asks for it on EVERY pointermove. The pin→note cadence focuses the new
+    // note's textarea the instant a pin lands, so without a guard the next mouse
+    // twitch yanked the caret out of the editor mid-sentence — and once focus
+    // leaves the textarea, index.ts's window-level keydown handler takes over and
+    // Escape discards the note instead of typing into it.
+    function setup() {
+      const surface = document.createElement('div')
+      document.body.appendChild(surface)
+      ctl.attach(surface)
+      return { surface, move: () => surface.dispatchEvent(
+        new MouseEvent('pointermove', { clientX: 10, clientY: 10 }),
+      ) }
+    }
+
+    it('takes focus when nothing is being typed into', () => {
+      const { surface, move } = setup()
+      const focusSpy = vi.spyOn(surface, 'focus')
+      move()
+      expect(focusSpy).toHaveBeenCalled()
+    })
+
+    it('leaves focus alone while a textarea holds it', () => {
+      const { surface, move } = setup()
+      const ta = document.createElement('textarea')
+      document.body.appendChild(ta)
+      // happy-dom does not move activeElement on .focus(); stub the focus owner.
+      const activeSpy = vi.spyOn(document, 'activeElement', 'get').mockReturnValue(ta)
+      const focusSpy = vi.spyOn(surface, 'focus')
+      move()
+      activeSpy.mockRestore()
+      expect(focusSpy).not.toHaveBeenCalled()
+    })
   })
 
   it('pinning the same element twice unpins it (toggle)', () => {

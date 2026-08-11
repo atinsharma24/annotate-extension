@@ -1,5 +1,5 @@
 // tests/integration/text.test.ts
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { TextController } from '../../src/content/modes/text'
 import type { Note } from '../../src/shared/types'
 
@@ -99,12 +99,93 @@ describe('TextController', () => {
     textarea!.value = 'half-typed note'
 
     ctl.hideEditor()
-    expect(editor!.style.display).toBe('none')
+    expect(editor!.style.visibility).toBe('hidden')
 
     ctl.showEditor()
-    expect(editor!.style.display).not.toBe('none')
+    expect(editor!.style.visibility).not.toBe('hidden')
     // The user's in-progress text must survive the hide/show round-trip.
     expect(textarea!.value).toBe('half-typed note')
+  })
+
+  it('hideEditor/showEditor use visibility, not display, so the editor\'s CSS entrance animation never replays', () => {
+    // Regression guard for the auto-capture flicker bug: display:none/'' cancels
+    // and restarts the editor's one-shot entrance animation (annotate-pop), so
+    // every capture read as the editor popping in afresh. NOTE: visibility does
+    // NOT preserve focus (Chrome's focus-fixup rule blurs anything that stops
+    // being rendered) — that is handled explicitly by the save/restore covered in
+    // the next test, not by this property choice.
+    ctl.beginNote(10, 10)
+    const editor = layer.querySelector('.annotate-note-editor') as HTMLElement | null
+    expect(editor!.style.display).toBe('')
+
+    ctl.hideEditor()
+    expect(editor!.style.display).toBe('')
+
+    ctl.showEditor()
+    expect(editor!.style.display).toBe('')
+  })
+
+  it('restores focus and caret position when the textarea held focus at hide time', () => {
+    // hideEditor resolves the focus owner via editorEl.getRootNode() (the closed
+    // shadow root in production). The shared fixture's layer is detached, whose
+    // root has no activeElement — attach it so the root is `document` here.
+    document.body.appendChild(layer)
+    ctl.beginNote(10, 10)
+    const editor = layer.querySelector('.annotate-note-editor') as HTMLElement | null
+    const textarea = editor!.querySelector('textarea') as HTMLTextAreaElement
+    textarea.value = 'half-typed note'
+    textarea.setSelectionRange(5, 10)
+
+    // happy-dom does not move document.activeElement on .focus(), so stub the
+    // focus owner to model a real browser where the caret is in the textarea.
+    const activeSpy = vi.spyOn(document, 'activeElement', 'get').mockReturnValue(textarea)
+    ctl.hideEditor()
+    activeSpy.mockRestore()
+
+    // Simulate the browser's focus fixup: the caret is gone while hidden.
+    textarea.setSelectionRange(0, 0)
+    const focusSpy = vi.spyOn(textarea, 'focus')
+
+    ctl.showEditor()
+
+    expect(focusSpy).toHaveBeenCalled()
+    expect(textarea.selectionStart).toBe(5)
+    expect(textarea.selectionEnd).toBe(10)
+  })
+
+  it('does not steal focus back when the user was focused elsewhere at hide time', () => {
+    // Restoring focus unconditionally would yank the caret out of whatever the
+    // user moved to (e.g. a page input) — worse than the blur it fixes.
+    ctl.beginNote(10, 10)
+    const editor = layer.querySelector('.annotate-note-editor') as HTMLElement | null
+    const textarea = editor!.querySelector('textarea') as HTMLTextAreaElement
+    ctl.hideEditor() // activeElement is <body> here, not the textarea
+
+    const focusSpy = vi.spyOn(textarea, 'focus')
+    ctl.showEditor()
+    expect(focusSpy).not.toHaveBeenCalled()
+  })
+
+  it('cancelNoteFor closes a pending editor belonging to the undone element', () => {
+    // Undoing a pin must take its auto-opened editor with it, or a later commit
+    // would create a note attached to an element that no longer exists.
+    ctl.beginNoteFor('E1')
+    expect(ctl.isEditing).toBe(true)
+    ctl.cancelNoteFor('E1')
+    expect(ctl.isEditing).toBe(false)
+    expect(layer.querySelector('.annotate-note-editor')).toBeNull()
+  })
+
+  it('cancelNoteFor leaves an editor belonging to a different element alone', () => {
+    ctl.beginNoteFor('E2')
+    ctl.cancelNoteFor('E1')
+    expect(ctl.isEditing).toBe(true)
+  })
+
+  it('cancelNoteFor does not touch a floating (unattached) editor', () => {
+    ctl.beginNote(10, 10)
+    ctl.cancelNoteFor('E1')
+    expect(ctl.isEditing).toBe(true)
   })
 
   it('hideEditor/showEditor are no-ops when no editor is open', () => {

@@ -88,6 +88,52 @@ describe('capturePage', () => {
     expect(deps.sendToTab).toHaveBeenLastCalledWith(1, { kind: 'SHOW_CHROME' })
   })
 
+  it('still sends SHOW_CHROME when the HIDE_CHROME send itself rejects', async () => {
+    // Regression: HIDE_CHROME used to be sent OUTSIDE the try, so a rejected hide
+    // threw before the finally existed and SHOW_CHROME was never sent — the
+    // overlay stayed invisible indefinitely, because autoSnapshot swallows the
+    // error and nothing else restores it.
+    const calls: string[] = []
+    const deps = {
+      sendToTab: vi.fn(async (_tab: number, msg: { kind: string }) => {
+        calls.push(msg.kind)
+        if (msg.kind === 'HIDE_CHROME') throw new Error('port closed')
+      }),
+      captureTab: vi.fn(async () => 'data:image/png;base64,x'),
+      checkSelectors: vi.fn(async () => ({})),
+      now: () => '',
+      ...contextDeps(),
+    }
+    const page = { elements: [], drawings: [], notes: [] }
+    await expect(capturePage(1, page as never, {
+      viewport: { width: 0, height: 0, dpr: 1 },
+      scroll: { x: 0, y: 0 },
+      documentSize: { width: 0, height: 0 },
+    }, deps)).rejects.toThrow('port closed')
+    // The screenshot never happened, but the UI was restored rather than orphaned.
+    expect(calls).toEqual(['HIDE_CHROME', 'SHOW_CHROME'])
+    expect(deps.captureTab).not.toHaveBeenCalled()
+  })
+
+  it('surfaces the original failure even when the SHOW_CHROME send also fails', async () => {
+    const deps = {
+      sendToTab: vi.fn(async (_tab: number, msg: { kind: string }) => {
+        if (msg.kind === 'SHOW_CHROME') throw new Error('tab gone')
+      }),
+      captureTab: vi.fn(async () => { throw new Error('quota') }),
+      checkSelectors: vi.fn(async () => ({})),
+      now: () => '',
+      ...contextDeps(),
+    }
+    const page = { elements: [], drawings: [], notes: [] }
+    // 'quota' (the real cause), not 'tab gone' (the cleanup noise).
+    await expect(capturePage(1, page as never, {
+      viewport: { width: 0, height: 0, dpr: 1 },
+      scroll: { x: 0, y: 0 },
+      documentSize: { width: 0, height: 0 },
+    }, deps)).rejects.toThrow('quota')
+  })
+
   it('stamps build, environment, and console_log from the context deps', async () => {
     const log = [{ ts: '2026-07-14T00:00:00Z', kind: 'console.error' as const, message: 'boom' }]
     const deps = {

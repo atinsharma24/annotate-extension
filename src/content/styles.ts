@@ -230,10 +230,24 @@ ${themeCss('host')}
 :host([data-theme='dark']) .annotate-theme-toggle .an-ico-sun { display: inline-flex; }
 :host([data-theme='dark']) .annotate-theme-toggle .an-ico-moon { display: none; }
 
-/* --- Status / annotation counter --- */
+/* --- Status / annotation counter ---
+   min-width reserves room for the counter string so the pill never resizes when
+   flashStatus() swaps in a short message. The toolbar is a shrink-to-fit pill
+   centred with translateX(-50%), so WITHOUT this reservation every flash
+   ("Auto-saved", "Re-snapshotted", "Nothing to undo") shrank the pill and jumped
+   every button sideways — then jumped back when the flash expired. Two visible
+   layout jumps per auto-save.
+   248px is measured, not guessed — rendered widths in-browser at this font/size:
+   "Auto-saved" 81px · "Re-snapshotted" 107px · "Nothing to undo" 108px ·
+   "Published — bundle downloaded" 200px · counter at 1 digit 220px · counter at
+   2 digits ("12 pins · 12 notes · 12 drawings · page 12") 246px. So 248px covers
+   every flash string AND counters up to 2 digits. Beyond that (3-digit counts,
+   the ≥30-page hint) it still grows, but that drift is gradual and one-way
+   rather than a flash-and-revert. */
 .annotate-status {
   margin-left: 2px;
   padding: 0 8px;
+  min-width: 248px;
   font-size: 12px;
   line-height: 1.3;
   color: var(--an-text-muted);

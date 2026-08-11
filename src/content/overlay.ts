@@ -129,18 +129,30 @@ export function mountOverlay(): Overlay {
       modeListeners.push(fn)
     },
     hideChrome() {
-      toolbarEl.style.display = 'none'
-      chromeLayerEl.style.display = 'none'
+      // visibility, not display: display:none would cancel + restart the
+      // toolbar's CSS entrance animation (annotate-rise) every time a silent
+      // auto-capture hides/shows it, making a background save look like a UI
+      // reload. visibility:hidden still keeps it out of captureVisibleTab's
+      // screenshot and out of hit-testing, without touching the render tree.
+      toolbarEl.style.visibility = 'hidden'
+      chromeLayerEl.style.visibility = 'hidden'
     },
     showChrome() {
-      // Respect the minimized state: the chrome layer comes back (dot included),
-      // but the toolbar stays collapsed until the user restores it.
-      toolbarEl.style.display = overlay.minimized ? 'none' : ''
-      chromeLayerEl.style.display = ''
+      // INVARIANT: minimize owns `display`, capture-hide owns `visibility`. Each
+      // writes ONLY its own property, so the two compose without either clobbering
+      // the other — a minimized toolbar is already display:none and stays hidden
+      // no matter what we do here.
+      // Do NOT reintroduce a `minimized ? 'hidden' : ''` conditional: that leaves
+      // visibility:hidden stuck on the toolbar after a capture that fired while
+      // minimized, and setMinimized() only restores `display` — so clicking the
+      // dot to restore would reveal nothing at all.
+      toolbarEl.style.visibility = ''
+      chromeLayerEl.style.visibility = ''
     },
     setMinimized(v) {
       overlay.minimized = v
-      // Only the chrome collapses; the annotation layer is untouched.
+      // Only the chrome collapses; the annotation layer is untouched. Uses
+      // `display` per the invariant documented in showChrome().
       toolbarEl.style.display = v ? 'none' : ''
       dot.style.display = v ? '' : 'none'
       if (toastEl) toastEl.classList.toggle('annotate-toast-min', v)

@@ -15,6 +15,7 @@ import { SelectController } from './modes/select'
 import { TextController } from './modes/text'
 import { createPanel, type Panel, type JumpKind } from './panel'
 import { createDebouncer } from './lib/debounce'
+import { decideAutoCapture } from './lib/capture-defer'
 import { UndoStack, undoFlashLabel, type UndoKind } from './lib/undo-stack'
 import { icon } from './icons'
 
@@ -90,6 +91,14 @@ async function main(): Promise<void> {
   // page we schedule a silent auto-capture 1500ms after the LAST mutation. This
   // removes the "forgot to snapshot" foot-gun the manual-only flow had.
   const AUTO_CAPTURE_MS = 1500
+  // Upper bound on how long the auto-capture will wait for an open note editor
+  // to close (see lib/capture-defer.ts). Generous on purpose: a normal note is
+  // written in a few seconds, so this only ever trips when an editor has been
+  // abandoned open — at which point taking the shot (and its brief hide) beats
+  // leaving the page with no screenshot at all.
+  const MAX_EDIT_DEFER_MS = 30_000
+  /** Start of the current "waiting for the editor to close" streak, or null. */
+  let captureDeferSince: number | null = null
 
   function currentPageAnnotationCount(): number {
     return ps.page.elements.length + ps.page.notes.length + ps.page.drawings.length
@@ -114,8 +123,37 @@ async function main(): Promise<void> {
   }
 
   const autoCapture = createDebouncer(() => {
+    // Never snapshot while a note editor is open. The capture handshake hides
+    // the editor for the whole screenshot round-trip, and since a fresh pin BOTH
+    // arms this timer and opens an editor, the pin-armed capture would always
+    // land on top of the editor the user is looking at — the "UI blinks after
+    // selecting an element" bug. Re-arm instead: committing a note re-arms via
+    // addNote → onAnnotationMutation, and Esc/empty-commit is picked up by the
+    // next tick, so the shot lands once the editor is gone. decideAutoCapture
+    // caps the wait so an abandoned editor can't block the page's snapshot.
+    // (Forward-references textController, declared below — safe, this callback
+    // only runs ≥1.5s after a mutation. Same pattern as addPinned's use of it.)
+    const decision = decideAutoCapture(
+      textController.isEditing,
+      captureDeferSince,
+      Date.now(),
+      MAX_EDIT_DEFER_MS,
+    )
+    captureDeferSince = decision.since
+    if (decision.defer) {
+      autoCapture.schedule()
+      return
+    }
     void autoSnapshot({ flash: true })
   }, AUTO_CAPTURE_MS)
+
+  // Drop a pending auto-capture AND its deferral streak together — a streak that
+  // outlived its timer would otherwise make the next editor session inherit an
+  // already-spent budget and capture immediately.
+  function cancelAutoCapture(): void {
+    autoCapture.cancel()
+    captureDeferSince = null
+  }
 
   // Called at every annotation mutation site (add/edit/move/delete): refresh the
   // status/panel AND (re)arm the trailing auto-capture.
@@ -564,6 +602,11 @@ async function main(): Promise<void> {
     }
     const { entry, cascadeNoteIds } = popped
     if (entry.kind === 'element') {
+      // The pin→note cadence opened an editor for this pin; undoing the pin must
+      // take that editor with it. Otherwise it outlives its element and a later
+      // commit would attach the note to a deleted id — the orphan the
+      // removeElementCascade below already guards against for committed notes.
+      textController.cancelNoteFor(entry.id)
       ps.removeElementCascade(ps.page.page_id, entry.id)
       selectController.renderAll()
       if (cascadeNoteIds.length > 0) textController.renderAll()
@@ -620,8 +663,11 @@ async function main(): Promise<void> {
       const ok = await confirmOnToolbar(`Export ${n} page${n === 1 ? '' : 's'}?`, 'Export')
       if (!ok) return
       // Finalize: cancel any pending auto-capture and take one fresh silent
-      // snapshot so the newest annotation state ships (ignore failure).
-      autoCapture.cancel()
+      // snapshot so the newest annotation state ships (ignore failure). This
+      // path deliberately ignores the "defer while editing" rule — the session
+      // is ending, so a still-open editor gets hidden for the shot rather than
+      // costing the user their final capture.
+      cancelAutoCapture()
       await autoSnapshot()
       await ps.flush()
       try {
@@ -709,7 +755,7 @@ async function main(): Promise<void> {
     lastUrl = location.href // sync guard update BEFORE any await → collapses dupes
     // The pending auto-capture targets the page we're leaving — drop it. The new
     // page re-arms its own on the first mutation there.
-    autoCapture.cancel()
+    cancelAutoCapture()
     // A half-typed note editor belongs to the page we're leaving — drop it so it
     // can't bleed onto the next view.
     textController.cancelNote()
@@ -833,7 +879,7 @@ async function main(): Promise<void> {
     overlay.hostEl.removeEventListener('annotate:minimize', onMinimize)
     overlay.hostEl.removeEventListener('annotate:restore', onRestore)
     chrome.runtime.onMessage.removeListener(messageHandler)
-    autoCapture.cancel()
+    cancelAutoCapture()
     if (statusTimer) {
       clearTimeout(statusTimer)
       statusTimer = null
@@ -937,7 +983,7 @@ function installTestApi(
       return true
     }) as (...args: never[]) => unknown,
     getToolbarVisible: (((): boolean =>
-      overlay.toolbarEl.style.display !== 'none') as (...args: never[]) => unknown),
+      overlay.toolbarEl.style.visibility !== 'hidden') as (...args: never[]) => unknown),
     // Rendered pin badges on the CURRENT view (SPA nav proof: badges clear when a
     // route change is detected and repaint when a seen route is rebound).
     pinBadgeCount: (((): number =>

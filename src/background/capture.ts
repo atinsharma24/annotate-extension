@@ -88,16 +88,27 @@ export async function capturePage(
   deps: CaptureDeps,
   fullPage = false,
 ): Promise<void> {
-  await deps.sendToTab(tabId, { kind: 'HIDE_CHROME' })
   let screenshot: string
+  // HIDE_CHROME MUST stay INSIDE the try: sent from outside it, a rejected hide
+  // (content listener throws before sendResponse, port closes) would throw before
+  // the try was entered, so the finally never ran and SHOW_CHROME was never sent —
+  // leaving the toolbar and note editor invisible indefinitely, since the
+  // auto-snapshot caller swallows the error.
   try {
+    await deps.sendToTab(tabId, { kind: 'HIDE_CHROME' })
     // Full-page only when asked, supported, and the page actually overflows the
     // viewport — otherwise a plain viewport shot (also the stitch fallback).
     const stitch =
       fullPage && !!deps.captureFullTab && info.documentSize.height > info.viewport.height
     screenshot = stitch ? await deps.captureFullTab!(tabId, info) : await deps.captureTab(tabId)
   } finally {
-    await deps.sendToTab(tabId, { kind: 'SHOW_CHROME' })
+    // Swallow: if the tab died mid-capture this send fails too, and letting it
+    // throw from a finally would replace the real failure with a useless one.
+    try {
+      await deps.sendToTab(tabId, { kind: 'SHOW_CHROME' })
+    } catch {
+      // Tab gone / no listener — nothing left to restore.
+    }
   }
 
   const resolves = await deps.checkSelectors(

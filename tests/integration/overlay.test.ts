@@ -21,10 +21,22 @@ describe('overlay', () => {
 
   it('hideChrome hides toolbar but keeps annotation layer visible', () => {
     overlay.hideChrome()
-    expect(overlay.toolbarEl.style.display).toBe('none')
-    expect(overlay.annotationLayerEl.style.display).not.toBe('none')
+    expect(overlay.toolbarEl.style.visibility).toBe('hidden')
+    expect(overlay.annotationLayerEl.style.visibility).not.toBe('hidden')
     overlay.showChrome()
-    expect(overlay.toolbarEl.style.display).not.toBe('none')
+    expect(overlay.toolbarEl.style.visibility).not.toBe('hidden')
+  })
+
+  it('hideChrome/showChrome use visibility, not display, so the toolbar\'s CSS entrance animation never replays', () => {
+    // Regression guard for the auto-capture flicker bug: display:none/'' would
+    // cancel + restart .annotate-toolbar's `annotate-rise` entrance animation
+    // every time a silent auto-capture hides/shows the chrome, making a
+    // background save look like a UI reload.
+    expect(overlay.toolbarEl.style.display).toBe('')
+    overlay.hideChrome()
+    expect(overlay.toolbarEl.style.display).toBe('')
+    overlay.showChrome()
+    expect(overlay.toolbarEl.style.display).toBe('')
   })
 })
 
@@ -207,6 +219,19 @@ describe('overlay v1.1 chrome (tooltips, tools, minimize, toast, hint)', () => {
     overlay.setMinimized(false)
     expect(overlay.toolbarEl.style.display).not.toBe('none')
     expect(dot!.style.display).toBe('none')
+  })
+
+  it('a capture that fires while minimized does not leave the toolbar stuck invisible', () => {
+    // Regression: showChrome() used to set visibility:hidden when minimized,
+    // while setMinimized() only ever writes `display` — so restoring from the dot
+    // brought back display but left visibility:hidden, and the toolbar was gone
+    // for good. Minimize owns `display`, capture-hide owns `visibility`.
+    overlay.setMinimized(true)
+    overlay.hideChrome()
+    overlay.showChrome()
+    overlay.setMinimized(false)
+    expect(overlay.toolbarEl.style.visibility).not.toBe('hidden')
+    expect(overlay.toolbarEl.style.display).not.toBe('none')
   })
 
   it('setDotLabel updates the dot text', () => {

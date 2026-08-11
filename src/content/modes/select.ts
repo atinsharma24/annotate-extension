@@ -444,11 +444,30 @@ export class SelectController {
     }
   }
 
-  /** Focus the surface (best-effort) so it receives keydown. */
+  /**
+   * Focus the surface (best-effort) so Arrow keys reach onKeyDown for the DOM
+   * tree walk. Called from onPointerMove, i.e. constantly while the pointer is
+   * over the page in select mode.
+   *
+   * NEVER takes focus off a live text field. The pin→note cadence focuses the
+   * new note's textarea the instant a pin lands, so without this guard the very
+   * next mouse twitch yanked the caret out of the editor mid-sentence — and once
+   * focus leaves the textarea, index.ts's window-level keydown handler starts
+   * intercepting, making Escape discard the note rather than type into it. The
+   * arrow-key walk still works in every case it was designed for, since no text
+   * field is focused then.
+   */
   private focusSurface(): void {
     const s = this.surface
     if (!s || typeof s.focus !== 'function') return
-    if (this.rootActiveElement() === s) return
+    const active = this.rootActiveElement() as HTMLElement | null
+    if (active === s) return
+    if (
+      active &&
+      (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT' || active.isContentEditable)
+    ) {
+      return
+    }
     try {
       s.focus({ preventScroll: true })
     } catch {

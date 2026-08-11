@@ -68,6 +68,10 @@ export class TextController {
   // Re-paints the editor's priority chips to match pendingPriority. Set while an
   // editor is open (so the keyboard shortcut can refresh it); null otherwise.
   private updatePriorityChips: (() => void) | null = null
+  // Caret/selection stashed by hideEditor() when the textarea held focus, so
+  // showEditor() can put it back (see hideEditor's note on the focus-fixup rule).
+  // Null whenever the editor is visible or was hidden without focus.
+  private editorFocus: { start: number; end: number } | null = null
 
   constructor(deps: TextDeps) {
     this.deps = deps
@@ -131,6 +135,20 @@ export class TextController {
   cancelNote(): void {
     this.closeEditor()
     this.pending = null
+  }
+
+  /**
+   * Dismiss the pending note only if it belongs to `elementId`.
+   *
+   * Used when that element is undone: the pin→note cadence opens an editor for
+   * every fresh pin, so undoing the pin without this would leave the editor
+   * open and orphaned — committing it would create a note whose `attached_to`
+   * points at an element that no longer exists (the same orphan the undo
+   * cascade already prevents for *committed* notes). Leaves an editor belonging
+   * to any other element alone.
+   */
+  cancelNoteFor(elementId: string): void {
+    if (this.pending?.attachedTo === elementId) this.cancelNote()
   }
 
   /** True while a note editor is open (its textarea owns keyboard input). */
@@ -295,14 +313,60 @@ export class TextController {
    * lives in the annotation layer (not the chrome layer), so it isn't hidden by
    * overlay.hideChrome(); we hide it explicitly here and restore it on
    * showEditor(). No-op when no editor is open. The textarea value is preserved.
+   *
+   * Uses `visibility`, not `display`, for ONE reason: display:none would cancel
+   * and restart the editor's one-shot CSS entrance animation (annotate-pop), so
+   * every hide/show read as the editor popping in afresh.
+   *
+   * It does NOT preserve focus on its own. An earlier revision claimed it did —
+   * that was wrong: per the HTML focus-fixup rule an element that stops being
+   * rendered stops being a focusable area, and Chrome applies that to
+   * visibility:hidden just as it does to display:none. Losing the caret is not
+   * merely cosmetic — once focus falls back to the body, index.ts's
+   * `typingInField()` returns false and its window-level keydown handler starts
+   * intercepting, so a subsequent Escape would DISCARD the note instead of being
+   * handled by the textarea. Hence the explicit save/restore below.
+   *
+   * Note that since the auto-capture now defers while an editor is open
+   * (lib/capture-defer.ts), this path only runs for publish-finalize, the
+   * panel's manual re-snapshot, and the 30s deferral safety valve.
    */
   hideEditor(): void {
-    if (this.editorEl) this.editorEl.style.display = 'none'
+    const el = this.editorEl
+    if (!el) return
+    const ta = el.querySelector('textarea')
+    // getRootNode() resolves to the closed shadow root the overlay lives in, so
+    // this sees the real focus owner (document.activeElement would only ever
+    // report the shadow host).
+    const root = el.getRootNode() as unknown as DocumentOrShadowRoot
+    this.editorFocus =
+      ta && root.activeElement === ta
+        ? { start: ta.selectionStart ?? 0, end: ta.selectionEnd ?? 0 }
+        : null
+    el.style.visibility = 'hidden'
   }
 
-  /** Restore an editor hidden by hideEditor() (used on SHOW_CHROME). */
+  /**
+   * Restore an editor hidden by hideEditor() (used on SHOW_CHROME), re-focusing
+   * the textarea and restoring the caret/selection when it held focus at hide
+   * time. Restores nothing if the user had focus elsewhere — stealing it back
+   * would be worse than the blur.
+   */
   showEditor(): void {
-    if (this.editorEl) this.editorEl.style.display = ''
+    const el = this.editorEl
+    if (!el) return
+    el.style.visibility = ''
+    const saved = this.editorFocus
+    this.editorFocus = null
+    if (!saved) return
+    const ta = el.querySelector('textarea')
+    if (!ta) return
+    try {
+      ta.focus({ preventScroll: true })
+      ta.setSelectionRange(saved.start, saved.end)
+    } catch {
+      // focus options / setSelectionRange unsupported in headless engines.
+    }
   }
 
   /**
